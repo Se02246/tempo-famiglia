@@ -141,4 +141,4 @@ L'artifact firmato verrà generato in:
 2. Attiva **Play App Signing** (Google custodisce la chiave di distribuzione; la tua keystore resta la chiave di upload).
 3. Carica `app-release.aab` in *Test interni* / *Produzione* (dalla v1.8: `versionCode 9`, `versionName 1.8`).
 4. Nella scheda dello store e nella guida utente indica chiaramente che per la sincronizzazione multi-dispositivo serve un server personale Tempo Famiglia HTTPS.
-5. Come URL **Norme sulla privacy** in Google Play Console indica `https://<tuo-dominio>/privacy` (es. `https://tempo.tuodominio.it/privacy`), esposto direttamente dal server (`GET /privacy`). Prima della pubblicazione sostituisci il segnaposto `privacy@tuodominio.it` in [`server/src/privacy.js`](server/src/privacy.js) con il tuo indirizzo email reale.
+5. Come URL **Norme sulla privacy** in Google Play Console indica `https://<tuo-dominio>/privacy` (es. `https://tempo.tuodominio.it/privacy`), esposto direttamente dal server (`GET /privacy`, con contatto privacy `sebastianomereu02@gmail.com` configurato in [`server/src/privacy.js`](server/src/privacy.js)).

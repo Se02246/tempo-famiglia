@@ -75,6 +75,7 @@ export function renderPrivacyHtml() {
       padding-left: 22px;
     }
     li { margin-bottom: 6px; }
+    a { color: var(--accent); }
     code {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 0.92em;
@@ -181,11 +182,10 @@ export function renderPrivacyHtml() {
       <h2>7. Contatti</h2>
       <div class="callout">
         <p>
-          <strong>Email di contatto:</strong> <code>privacy@tuodominio.it</code>
+          Per domande, segnalazioni o richieste relative alla privacy e alla cancellazione dei dati:
         </p>
         <p>
-          <em>Nota per chi ospita il server:</em> <code>privacy@tuodominio.it</code> è un indirizzo segnaposto
-          da sostituire e personalizzare con il proprio recapito reale prima di pubblicare l'URL su Google Play Console.
+          <strong>Email di contatto:</strong> <a href="mailto:sebastianomereu02@gmail.com">sebastianomereu02@gmail.com</a>
         </p>
       </div>
     </section>

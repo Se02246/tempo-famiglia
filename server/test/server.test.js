@@ -805,11 +805,15 @@ test('GET /privacy returns public self-contained Italian HTML with all required 
       '90 giorni',
       'cancellazione automatica',
       'disinstallazione',
-      'privacy@tuodominio.it',
+      'sebastianomereu02@gmail.com',
     ];
     for (const snippet of expectedSnippets) {
       assert.ok(lower.includes(snippet), `Missing expected privacy content: "${snippet}"`);
     }
+    assert.equal(lower.includes('privacy@tuodominio.it'), false, 'Privacy page must not contain placeholder email');
+    assert.equal(lower.includes('segnaposto'), false, 'Privacy page must not contain placeholder note');
+    assert.equal(lower.includes('da sostituire'), false, 'Privacy page must not contain replace note');
+    assert.equal(lower.includes('da personalizzare'), false, 'Privacy page must not contain customize note');
   } finally {
     await ctx.close();
   }
