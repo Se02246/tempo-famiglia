@@ -1,5 +1,8 @@
 package it.mereu.tempofamiglia.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,9 +38,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import it.mereu.tempofamiglia.data.ApiResult
@@ -56,6 +63,7 @@ fun OnboardingScreen(
     repo: AppRepository,
     onCompleted: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snap = repo.state.value
 
@@ -64,12 +72,18 @@ fun OnboardingScreen(
     var deviceName by remember { mutableStateOf(snap.deviceName) }
     var pin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
-    var otpCode by remember { mutableStateOf("") }
-    var codeSent by remember { mutableStateOf(false) }
-    var infoMessage by remember { mutableStateOf<String?>(null) }
+    var showJoinInput by remember { mutableStateOf(false) }
+    var familyCodeInput by remember { mutableStateOf("") }
+    var createdFamilyCode by remember { mutableStateOf<String?>(null) }
+    var copiedFeedback by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+
+    fun copyToClipboard(text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        cm.setPrimaryClip(ClipData.newPlainText("Codice famiglia", text))
+        copiedFeedback = true
+    }
 
     fun saveProfileAndPin(): Boolean {
         if (!PinCrypto.isValidPinFormat(pin)) {
@@ -86,6 +100,102 @@ fun OnboardingScreen(
         repo.store.setDeviceName(cleanDevice)
         repo.updateProfile(cleanName, avatarColor, snap.config.warningThresholdMinutes)
         return true
+    }
+
+    // Schermata dedicata dopo la creazione di una nuova famiglia
+    val justCreated = createdFamilyCode
+    if (justCreated != null) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(TempoColors.Background)
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(18.dp))
+            ChildAvatar(name = childName.ifBlank { "B" }, colorHex = avatarColor, size = 60.dp)
+            Text(
+                "Famiglia creata!",
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                color = TempoColors.TextPrimary
+            )
+            Text(
+                "Salva subito questo codice famiglia in un posto sicuro.",
+                fontSize = 14.sp,
+                color = TempoColors.TextSecondary,
+                textAlign = TextAlign.Center
+            )
+
+            FamilyCard(
+                containerColor = TempoColors.PrimaryContainer.copy(alpha = 0.65f),
+                borderColor = TempoColors.Primary.copy(alpha = 0.35f)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        "Il tuo codice famiglia",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TempoColors.OnPrimaryContainer
+                    )
+                    Text(
+                        text = justCreated,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 1.sp,
+                        color = TempoColors.TextPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    OutlinedButton(
+                        onClick = { copyToClipboard(justCreated) },
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Text(if (copiedFeedback) "Codice copiato ✓" else "Copia codice")
+                    }
+                }
+            }
+
+            FamilyCard(
+                containerColor = TempoColors.WarningContainer.copy(alpha = 0.7f),
+                borderColor = TempoColors.Warning.copy(alpha = 0.35f)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Importante: conservalo con cura",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = TempoColors.TextPrimary
+                    )
+                    Text(
+                        "Il server conserva solo l'hash del codice e non può recuperarlo in chiaro. Ti servirà per collegare altri dispositivi e per ripristinare il PIN genitore se dovessi dimenticarlo.",
+                        fontSize = 12.sp,
+                        color = TempoColors.TextPrimary
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Button(
+                onClick = {
+                    repo.store.setFirstRunCompleted(true)
+                    onCompleted()
+                },
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+                shape = RoundedCornerShape(25.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
+            ) {
+                Text("Ho salvato il codice, continua", fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+        return
     }
 
     Column(
@@ -121,14 +231,14 @@ fun OnboardingScreen(
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Text(
-                    "Sincronizzazione automatica",
+                    "Sincronizzazione con codice famiglia",
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 13.sp,
                     color = TempoColors.OnPrimaryContainer
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Accedi con l'email del genitore (senza password) su tablet e telefoni per condividere automaticamente categorie e limiti. Il profilo primario dei genitori non viene toccato.",
+                    "Crea una famiglia per ottenere un codice univoco oppure inserisci quello già generato per condividere categorie e limiti tra tablet e telefoni. Il profilo primario dei genitori non viene toccato.",
                     fontSize = 12.sp,
                     color = TempoColors.TextPrimary
                 )
@@ -204,41 +314,25 @@ fun OnboardingScreen(
 
         FamilyCard {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("3. Account email (senza password)", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                Text("3. Famiglia sincronizzata", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                 Text(
-                    "Inserisci la stessa email su tutti i dispositivi della famiglia: invieremo un codice monouso di 6 cifre.",
+                    "Scegli se creare un nuovo gruppo famiglia oppure collegare questo dispositivo con un codice esistente.",
                     fontSize = 12.sp,
                     color = TempoColors.TextSecondary
                 )
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = {
-                        email = it
-                        error = null
-                    },
-                    label = { Text("Email genitore") },
-                    placeholder = { Text("nome@esempio.it") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
 
-                if (!codeSent) {
+                if (!showJoinInput) {
                     Button(
                         onClick = {
                             error = null
-                            infoMessage = null
-                            val normalized = AuthValidation.normalizeEmail(email)
-                            if (!AuthValidation.isValidEmail(normalized)) {
-                                error = "Inserisci un indirizzo email valido."
-                                return@Button
-                            }
+                            if (!saveProfileAndPin()) return@Button
+                            val cleanDevice = deviceName.trim().ifEmpty { snap.deviceName }
                             busy = true
                             scope.launch {
-                                when (val r = repo.requestEmailCode(normalized)) {
+                                when (val r = repo.createFamily(cleanDevice)) {
                                     is ApiResult.Ok -> {
-                                        codeSent = true
-                                        infoMessage = "Se l'indirizzo è valido, abbiamo inviato un codice di 6 cifre alla tua email (valido ${r.data / 60} min)."
+                                        val formatted = AuthValidation.formatFamilyCode(r.data.familyCode) ?: r.data.familyCode
+                                        createdFamilyCode = formatted
                                     }
                                     is ApiResult.Err -> {
                                         error = AuthValidation.mapAuthErrorMessage(r.code, r.message)
@@ -248,24 +342,37 @@ fun OnboardingScreen(
                             }
                         },
                         enabled = !busy,
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        shape = RoundedCornerShape(25.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
                     ) {
-                        Text(if (busy) "Invio in corso…" else "Invia codice", fontWeight = FontWeight.SemiBold)
+                        Text(if (busy) "Creazione in corso…" else "Crea una nuova famiglia", fontWeight = FontWeight.SemiBold)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            error = null
+                            showJoinInput = true
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(24.dp)
+                    ) {
+                        Text("Collega con codice famiglia", fontWeight = FontWeight.SemiBold)
                     }
                 } else {
-                    if (infoMessage != null) {
-                        Text(infoMessage!!, fontSize = 12.sp, color = TempoColors.Success)
-                    }
                     OutlinedTextField(
-                        value = otpCode,
+                        value = familyCodeInput,
                         onValueChange = {
-                            otpCode = AuthValidation.sanitizeOtpInput(it)
+                            familyCodeInput = it
                             error = null
                         },
-                        label = { Text("Codice a 6 cifre") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        label = { Text("Codice famiglia") },
+                        placeholder = { Text("TF-XXXX-XXXX-XXXX") },
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Characters,
+                            autoCorrect = false
+                        ),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -273,14 +380,14 @@ fun OnboardingScreen(
                         onClick = {
                             error = null
                             if (!saveProfileAndPin()) return@Button
-                            if (!AuthValidation.isValidOtpCode(otpCode)) {
-                                error = "Inserisci il codice a 6 cifre ricevuto via email."
+                            if (!AuthValidation.isValidFamilyCode(familyCodeInput)) {
+                                error = "Inserisci un codice famiglia valido (es. TF-XXXX-XXXX-XXXX)."
                                 return@Button
                             }
                             val cleanDevice = deviceName.trim().ifEmpty { snap.deviceName }
                             busy = true
                             scope.launch {
-                                when (val r = repo.verifyEmailCode(email, otpCode, cleanDevice)) {
+                                when (val r = repo.joinFamily(familyCodeInput, cleanDevice)) {
                                     is ApiResult.Ok -> {
                                         repo.store.setFirstRunCompleted(true)
                                         onCompleted()
@@ -297,18 +404,16 @@ fun OnboardingScreen(
                         shape = RoundedCornerShape(25.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
                     ) {
-                        Text(if (busy) "Verifica in corso…" else "Verifica e collega", fontWeight = FontWeight.SemiBold)
+                        Text(if (busy) "Collegamento…" else "Collega dispositivo", fontWeight = FontWeight.SemiBold)
                     }
                     TextButton(
                         onClick = {
-                            codeSent = false
-                            otpCode = ""
-                            infoMessage = null
+                            showJoinInput = false
                             error = null
                         },
                         modifier = Modifier.align(Alignment.CenterHorizontally)
                     ) {
-                        Text("Cambia email o invia nuovo codice")
+                        Text("Torna indietro")
                     }
                 }
             }

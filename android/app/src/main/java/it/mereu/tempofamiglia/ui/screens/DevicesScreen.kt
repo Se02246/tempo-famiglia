@@ -1,5 +1,8 @@
 package it.mereu.tempofamiglia.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -29,8 +33,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import it.mereu.tempofamiglia.data.ApiResult
@@ -55,11 +61,13 @@ fun DevicesScreen(
     snapshot: StoreSnapshot,
     requirePin: (() -> Unit) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var emailInput by remember { mutableStateOf(snapshot.accountEmail) }
-    var otpInput by remember { mutableStateOf("") }
-    var codeSent by remember { mutableStateOf(false) }
+    var familyCodeInput by remember { mutableStateOf("") }
+    var revealedCode by remember { mutableStateOf<String?>(null) }
+    var newCodeDialogValue by remember { mutableStateOf<String?>(null) }
+    var showRegenerateConfirm by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
     var advancedUrlInput by remember(snapshot.serverUrl) { mutableStateOf(snapshot.serverUrl) }
     var busy by remember { mutableStateOf(false) }
@@ -70,6 +78,13 @@ fun DevicesScreen(
     var removeTarget by remember { mutableStateOf<DeviceInfo?>(null) }
 
     val timeFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.ITALY) }
+
+    fun copyToClipboard(text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        cm.setPrimaryClip(ClipData.newPlainText("Codice famiglia", text))
+        isErrorMsg = false
+        message = "Codice famiglia copiato negli appunti."
+    }
 
     Column(
         modifier = Modifier
@@ -111,15 +126,6 @@ fun DevicesScreen(
                         if (snapshot.isPaired) "Connesso" else "Locale",
                         if (snapshot.isPaired) TempoColors.Success else TempoColors.TextSecondary,
                         if (snapshot.isPaired) TempoColors.SuccessContainer else TempoColors.SurfaceTint
-                    )
-                }
-
-                if (snapshot.isPaired && snapshot.accountEmail.isNotBlank()) {
-                    Text(
-                        "Account: ${snapshot.accountEmail}",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = TempoColors.TextPrimary
                     )
                 }
 
@@ -174,122 +180,175 @@ fun DevicesScreen(
             }
         }
 
-        // Account email (senza password)
-        Text("Account famiglia", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        // Gestione codice famiglia
+        Text("Famiglia", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         FamilyCard {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (snapshot.isPaired) {
                     Text(
-                        snapshot.accountEmail.ifBlank { "Account collegato" },
+                        "Famiglia collegata",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = TempoColors.TextPrimary
                     )
+                    if (snapshot.hasFamilyCode) {
+                        val displayCode = revealedCode ?: AuthValidation.maskFamilyCode("saved")
+                        FamilyCard(
+                            containerColor = TempoColors.PrimaryContainer.copy(alpha = 0.45f),
+                            borderColor = TempoColors.Primary.copy(alpha = 0.25f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "Codice famiglia",
+                                    fontSize = 12.sp,
+                                    color = TempoColors.OnPrimaryContainer,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = displayCode,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = TempoColors.TextPrimary
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (revealedCode != null) {
+                                                revealedCode = null
+                                            } else {
+                                                requirePin {
+                                                    val code = repo.getSavedFamilyCode()
+                                                    if (code.isNotBlank()) revealedCode = code
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(20.dp)
+                                    ) {
+                                        Text(if (revealedCode != null) "Nascondi" else "Mostra (PIN)")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            requirePin {
+                                                val code = repo.getSavedFamilyCode()
+                                                if (code.isNotBlank()) copyToClipboard(code)
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(20.dp)
+                                    ) {
+                                        Text("Copia (PIN)")
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            "Nessun codice famiglia salvato localmente su questo dispositivo. Puoi rigenerarne uno nuovo qui sotto (i dispositivi collegati resteranno attivi).",
+                            fontSize = 12.sp,
+                            color = TempoColors.TextSecondary
+                        )
+                    }
+
                     Text(
-                        "Per sincronizzare un altro dispositivo, installa Tempo Famiglia nel suo profilo secondario e accedi con la stessa email.",
+                        "Usa il codice famiglia per collegare altri dispositivi nel loro profilo secondario o per ripristinare un PIN dimenticato.",
                         fontSize = 12.sp,
                         color = TempoColors.TextSecondary
                     )
+
+                    OutlinedButton(
+                        onClick = { requirePin { showRegenerateConfirm = true } },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Rigenera codice") }
+
                     OutlinedButton(
                         onClick = { requirePin { showSignOutConfirm = true } },
+                        enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = TempoColors.Danger)
                     ) { Text("Esci da questo dispositivo") }
                 } else {
                     Text(
-                        "Accedi con email e codice a 6 cifre (nessuna password) per sincronizzare categorie e limiti su tutti i dispositivi.",
+                        "Crea una nuova famiglia per sincronizzare categorie e limiti su tutti i dispositivi, oppure inserisci un codice famiglia esistente.",
                         fontSize = 12.sp,
                         color = TempoColors.TextSecondary
                     )
+                    Button(
+                        onClick = {
+                            requirePin {
+                                busy = true
+                                isErrorMsg = false
+                                scope.launch {
+                                    when (val r = repo.createFamily(snapshot.deviceName)) {
+                                        is ApiResult.Ok -> {
+                                            val formatted = AuthValidation.formatFamilyCode(r.data.familyCode) ?: r.data.familyCode
+                                            newCodeDialogValue = formatted
+                                            isErrorMsg = false
+                                            message = "Nuova famiglia creata!"
+                                        }
+                                        is ApiResult.Err -> {
+                                            isErrorMsg = true
+                                            message = AuthValidation.mapAuthErrorMessage(r.code, r.message)
+                                        }
+                                    }
+                                    busy = false
+                                }
+                            }
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
+                    ) { Text(if (busy) "Creazione…" else "Crea una nuova famiglia") }
+
+                    HorizontalDivider(color = TempoColors.Divider)
+
                     OutlinedTextField(
-                        value = emailInput,
-                        onValueChange = { emailInput = it },
-                        label = { Text("Email genitore") },
-                        placeholder = { Text("nome@esempio.it") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        value = familyCodeInput,
+                        onValueChange = { familyCodeInput = it },
+                        label = { Text("Codice famiglia") },
+                        placeholder = { Text("TF-XXXX-XXXX-XXXX") },
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Characters,
+                            autoCorrect = false
+                        ),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (!codeSent) {
-                        Button(
-                            onClick = {
-                                requirePin {
-                                    val normalized = AuthValidation.normalizeEmail(emailInput)
-                                    if (!AuthValidation.isValidEmail(normalized)) {
-                                        isErrorMsg = true
-                                        message = "Inserisci un indirizzo email valido."
-                                        return@requirePin
-                                    }
-                                    busy = true
-                                    isErrorMsg = false
-                                    scope.launch {
-                                        when (val r = repo.requestEmailCode(normalized)) {
-                                            is ApiResult.Ok -> {
-                                                codeSent = true
-                                                isErrorMsg = false
-                                                message = "Se l'indirizzo è valido, abbiamo inviato un codice di 6 cifre via email (valido ${r.data / 60} min)."
-                                            }
-                                            is ApiResult.Err -> {
-                                                isErrorMsg = true
-                                                message = AuthValidation.mapAuthErrorMessage(r.code, r.message)
-                                            }
-                                        }
-                                        busy = false
-                                    }
+                    OutlinedButton(
+                        onClick = {
+                            requirePin {
+                                if (!AuthValidation.isValidFamilyCode(familyCodeInput)) {
+                                    isErrorMsg = true
+                                    message = "Inserisci un codice famiglia valido (es. TF-XXXX-XXXX-XXXX)."
+                                    return@requirePin
                                 }
-                            },
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
-                        ) { Text(if (busy) "Invio in corso…" else "Invia codice") }
-                    } else {
-                        OutlinedTextField(
-                            value = otpInput,
-                            onValueChange = { otpInput = AuthValidation.sanitizeOtpInput(it) },
-                            label = { Text("Codice a 6 cifre") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(
-                            onClick = {
-                                requirePin {
-                                    if (!AuthValidation.isValidOtpCode(otpInput)) {
-                                        isErrorMsg = true
-                                        message = "Inserisci il codice a 6 cifre."
-                                        return@requirePin
-                                    }
-                                    busy = true
-                                    isErrorMsg = false
-                                    scope.launch {
-                                        when (val r = repo.verifyEmailCode(emailInput, otpInput, snapshot.deviceName)) {
-                                            is ApiResult.Ok -> {
-                                                otpInput = ""
-                                                codeSent = false
-                                                isErrorMsg = false
-                                                message = "Dispositivo collegato a ${r.data.email.ifBlank { emailInput }}!"
-                                            }
-                                            is ApiResult.Err -> {
-                                                isErrorMsg = true
-                                                message = AuthValidation.mapAuthErrorMessage(r.code, r.message)
-                                            }
+                                busy = true
+                                isErrorMsg = false
+                                scope.launch {
+                                    when (val r = repo.joinFamily(familyCodeInput, snapshot.deviceName)) {
+                                        is ApiResult.Ok -> {
+                                            familyCodeInput = ""
+                                            revealedCode = null
+                                            isErrorMsg = false
+                                            message = "Dispositivo collegato alla famiglia!"
                                         }
-                                        busy = false
+                                        is ApiResult.Err -> {
+                                            isErrorMsg = true
+                                            message = AuthValidation.mapAuthErrorMessage(r.code, r.message)
+                                        }
                                     }
+                                    busy = false
                                 }
-                            },
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
-                        ) { Text(if (busy) "Verifica…" else "Verifica e accedi") }
-                        TextButton(
-                            onClick = {
-                                codeSent = false
-                                otpInput = ""
-                            },
-                            modifier = Modifier.align(Alignment.CenterHorizontally)
-                        ) { Text("Invia nuovo codice / cambia email") }
-                    }
+                            }
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (busy) "Collegamento…" else "Collega con codice famiglia") }
                 }
             }
         }
@@ -428,7 +487,7 @@ fun DevicesScreen(
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Privacy e isolamento", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 Text(
-                    "L'app raccoglie solo package name, categoria, minuti di utilizzo, stato permessi e un ID dispositivo pseudonimo. Nessun contenuto, nessuna posizione, nessun dato del profilo primario dei genitori.",
+                    "L'app raccoglie solo package name, categoria, minuti di utilizzo, stato permessi e un ID dispositivo pseudonimo. Il codice famiglia è cifrato con Android Keystore. Nessun contenuto, nessuna posizione, nessun dato del profilo primario dei genitori.",
                     fontSize = 12.sp,
                     color = TempoColors.TextSecondary
                 )
@@ -437,16 +496,92 @@ fun DevicesScreen(
         Spacer(Modifier.height(10.dp))
     }
 
+    if (showRegenerateConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRegenerateConfirm = false },
+            containerColor = TempoColors.Surface,
+            title = { Text("Rigenerare il codice famiglia?", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Text("Il codice precedente smetterà subito di funzionare per collegare nuovi dispositivi o ripristinare il PIN. I dispositivi già collegati resteranno connessi.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showRegenerateConfirm = false
+                        busy = true
+                        isErrorMsg = false
+                        scope.launch {
+                            when (val r = repo.regenerateFamilyCode()) {
+                                is ApiResult.Ok -> {
+                                    revealedCode = null
+                                    newCodeDialogValue = r.data
+                                    isErrorMsg = false
+                                    message = "Codice famiglia rigenerato."
+                                }
+                                is ApiResult.Err -> {
+                                    isErrorMsg = true
+                                    message = AuthValidation.mapAuthErrorMessage(r.code, r.message)
+                                }
+                            }
+                            busy = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
+                ) { Text("Rigenera") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRegenerateConfirm = false }) { Text("Annulla") }
+            }
+        )
+    }
+
+    newCodeDialogValue?.let { generatedCode ->
+        AlertDialog(
+            onDismissRequest = { newCodeDialogValue = null },
+            containerColor = TempoColors.Surface,
+            title = { Text("Salva il tuo codice famiglia", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Conservalo in un luogo sicuro: ti servirà per collegare altri dispositivi e per ripristinare il PIN genitore. Il server non lo conserva in chiaro.",
+                        fontSize = 13.sp,
+                        color = TempoColors.TextSecondary
+                    )
+                    Text(
+                        text = generatedCode,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = TempoColors.TextPrimary
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        copyToClipboard(generatedCode)
+                        newCodeDialogValue = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
+                ) { Text("Copia e chiudi") }
+            },
+            dismissButton = {
+                TextButton(onClick = { newCodeDialogValue = null }) { Text("Chiudi") }
+            }
+        )
+    }
+
     if (showSignOutConfirm) {
         AlertDialog(
             onDismissRequest = { showSignOutConfirm = false },
             containerColor = TempoColors.Surface,
             title = { Text("Esci da questo dispositivo?", fontWeight = FontWeight.SemiBold) },
-            text = { Text("Il token di questo dispositivo verrà revocato. Potrai riaccedere in seguito con la stessa email e un nuovo codice.") },
+            text = { Text("Il token di questo dispositivo verrà revocato e i dati locali della famiglia rimossi. Potrai ricollegarti in seguito con il codice famiglia.") },
             confirmButton = {
                 Button(
                     onClick = {
                         showSignOutConfirm = false
+                        revealedCode = null
                         busy = true
                         scope.launch {
                             repo.signOutCurrentDevice()

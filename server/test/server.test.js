@@ -4,40 +4,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createAppServer } from '../src/server.js';
-import { SmtpError } from '../src/mailer.js';
+import { hashToken } from '../src/store.js';
 import { getRomeDayKey } from '../src/time.js';
+
+const FAMILY_CODE_RE = /^TF-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}$/;
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tempo-famiglia-test-'));
 }
 
-function createFakeMailer({ configured = true, failNext = false } = {}) {
-  const sent = [];
-  let shouldFail = failNext;
-  return {
-    sent,
-    isConfigured: () => configured,
-    setFail(v) {
-      shouldFail = v;
-    },
-    async sendOtpEmail({ to, code, ttlMinutes }) {
-      if (shouldFail) throw new Error('Fake SMTP error');
-      sent.push({ to, code, ttlMinutes });
-    },
-    lastCodeFor(email) {
-      const normalized = email.trim().toLowerCase();
-      for (let i = sent.length - 1; i >= 0; i -= 1) {
-        if (sent[i].to === normalized) return sent[i].code;
-      }
-      return null;
-    },
-  };
-}
-
 async function startServer(opts = {}) {
   const dataDir = opts.dataDir || makeTempDir();
-  const mailer = opts.mailTransport || createFakeMailer();
-  const { server, store } = createAppServer({ dataDir, mailTransport: mailer, ...opts });
+  const { server, store } = createAppServer({ dataDir, ...opts });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const addr = server.address();
   const baseUrl = `http://127.0.0.1:${addr.port}`;
@@ -45,7 +23,6 @@ async function startServer(opts = {}) {
     dataDir,
     server,
     store,
-    mailer,
     baseUrl,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
@@ -64,25 +41,31 @@ async function req(baseUrl, method, urlPath, { token, body, headers: extraHeader
   return { status: res.status, headers: res.headers, json };
 }
 
-async function authDevice(ctx, { email = 'famiglia@esempio.it', deviceId = 'tab-s8', deviceName = 'Galaxy Tab S8', headers } = {}) {
-  const r1 = await req(ctx.baseUrl, 'POST', '/api/auth/request-code', {
+async function createFamily(ctx, { deviceId = 'tab-s8', deviceName = 'Galaxy Tab S8', platform = 'android', headers } = {}) {
+  const r = await req(ctx.baseUrl, 'POST', '/api/families/create', {
     headers,
-    body: { email },
+    body: { deviceId, deviceName, platform },
   });
-  assert.equal(r1.status, 200);
-  const code = ctx.mailer.lastCodeFor(email);
-  assert.match(code, /^\d{6}$/);
-  assert.equal(JSON.stringify(r1.json).includes(code), false, 'OTP code MUST NEVER be returned in API response');
-
-  const r2 = await req(ctx.baseUrl, 'POST', '/api/auth/verify-code', {
-    headers,
-    body: { email, code, deviceId, deviceName },
-  });
-  assert.equal(r2.status, 200);
-  return r2;
+  assert.equal(r.status, 201);
+  assert.match(r.json.familyCode, FAMILY_CODE_RE);
+  return r;
 }
 
-test('health endpoint returns Europe/Rome day', async () => {
+async function joinFamily(ctx, familyCode, { deviceId = 'phone-mamma', deviceName = 'Telefono Mamma', platform = 'android', headers } = {}) {
+  const r = await req(ctx.baseUrl, 'POST', '/api/families/join', {
+    headers,
+    body: { familyCode, deviceId, deviceName, platform },
+  });
+  assert.equal(r.status, 200);
+  return r;
+}
+
+test('health endpoint returns Europe/Rome day without SMTP configuration', async () => {
+  const savedEnv = {};
+  for (const k of ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'MAIL_FROM']) {
+    savedEnv[k] = process.env[k];
+    delete process.env[k];
+  }
   const ctx = await startServer();
   try {
     const r = await req(ctx.baseUrl, 'GET', '/health');
@@ -90,6 +73,33 @@ test('health endpoint returns Europe/Rome day', async () => {
     assert.equal(r.json.ok, true);
     assert.equal(r.json.timeZone, 'Europe/Rome');
     assert.match(r.json.today, /^\d{4}-\d{2}-\d{2}$/);
+  } finally {
+    await ctx.close();
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test('all email/OTP auth and pin-reset endpoints return 410 Gone', async () => {
+  const ctx = await startServer();
+  try {
+    const f = await createFamily(ctx);
+    const token = f.json.deviceToken;
+
+    const endpoints = [
+      ['/api/auth/request-code', { email: 'genitore@esempio.it' }, null],
+      ['/api/auth/verify-code', { email: 'genitore@esempio.it', code: '123456' }, null],
+      ['/api/auth/pin-reset/request-code', {}, token],
+      ['/api/auth/pin-reset/verify-code', { code: '123456' }, token],
+      ['/api/auth/pin-reset/other', {}, token],
+    ];
+    for (const [urlPath, body, tok] of endpoints) {
+      const r = await req(ctx.baseUrl, 'POST', urlPath, { body, token: tok });
+      assert.equal(r.status, 410, `${urlPath} must return 410`);
+      assert.ok(r.json.error);
+    }
   } finally {
     await ctx.close();
   }
@@ -111,160 +121,309 @@ test('POST /api/families is permanently closed (403) even if ALLOW_NEW_FAMILIES=
   }
 });
 
-test('email OTP happy path stores only salted hash on disk (no plaintext OTP or token)', async () => {
+test('create stores only salted hash of familyCode and SHA-256 hash of deviceToken', async () => {
   const ctx = await startServer();
   try {
-    const email = '  Genitore@Esempio.IT  ';
-    const rReq = await req(ctx.baseUrl, 'POST', '/api/auth/request-code', { body: { email } });
-    assert.equal(rReq.status, 200);
-    const code = ctx.mailer.lastCodeFor('genitore@esempio.it');
-    assert.match(code, /^\d{6}$/);
+    const f = await createFamily(ctx, { deviceId: 'tab-s8', deviceName: 'Galaxy Tab S8', platform: 'android' });
+    const rawCode = f.json.familyCode;
+    const compactCode = rawCode.replace(/-/g, '');
+    assert.match(rawCode, FAMILY_CODE_RE);
+    assert.equal(/[01OIL]/.test(rawCode.slice(3)), false, 'Ambiguous chars must never appear in family code body');
+    assert.ok(f.json.deviceToken);
+    assert.equal(f.json.config.categories.length, 2);
+    assert.ok(f.json.totals);
 
-    // Verifica su disco: OTP in chiaro NON deve esistere in state.json
-    const diskBefore = fs.readFileSync(path.join(ctx.dataDir, 'state.json'), 'utf8');
-    assert.equal(diskBefore.includes(`"${code}"`), false, 'Raw OTP MUST NOT be stored on disk');
-    assert.match(diskBefore, /"codeHash":\s*"[0-9a-f]{64}"/);
+    const disk = fs.readFileSync(path.join(ctx.dataDir, 'state.json'), 'utf8');
+    assert.equal(disk.includes(rawCode), false, 'Plaintext familyCode MUST NOT be stored on disk');
+    assert.equal(disk.includes(compactCode), false, 'Normalized familyCode MUST NOT be stored on disk');
+    assert.equal(disk.includes(f.json.deviceToken), false, 'Raw deviceToken MUST NOT be stored on disk');
+    assert.match(disk, /"familyCodeHash":\s*"[0-9a-f]{64}"/);
+    assert.match(disk, /"familyCodeSalt":\s*"[0-9a-f]{32}"/);
+    assert.match(disk, /"tokenHash":\s*"[0-9a-f]{64}"/);
 
-    const rVer = await req(ctx.baseUrl, 'POST', '/api/auth/verify-code', {
-      body: { email, code, deviceId: 'tab-s8', deviceName: 'Galaxy Tab S8' },
-    });
-    assert.equal(rVer.status, 200);
-    assert.equal(rVer.json.email, 'genitore@esempio.it');
-    assert.ok(rVer.json.deviceToken);
-    assert.equal(rVer.json.config.categories.length, 2);
-
-    const diskAfter = fs.readFileSync(path.join(ctx.dataDir, 'state.json'), 'utf8');
-    assert.equal(diskAfter.includes(rVer.json.deviceToken), false, 'Raw deviceToken MUST NOT be stored on disk');
-    assert.match(diskAfter, /"tokenHash":\s*"[0-9a-f]{64}"/);
-
-    // Riuso dello stesso codice -> 401
-    const reuse = await req(ctx.baseUrl, 'POST', '/api/auth/verify-code', {
-      body: { email, code, deviceId: 'altro', deviceName: 'Altro' },
-    });
-    assert.equal(reuse.status, 401);
+    // Subsequent API responses never echo familyCode back
+    const cfg = await req(ctx.baseUrl, 'GET', '/api/config', { token: f.json.deviceToken });
+    assert.equal(cfg.status, 200);
+    assert.equal(JSON.stringify(cfg.json).includes(rawCode), false);
+    assert.equal(JSON.stringify(cfg.json).includes(compactCode), false);
   } finally {
     await ctx.close();
   }
 });
 
-test('email OTP rejects wrong code, expired code, and exhausted attempts (5 tries -> 429)', async () => {
-  let fakeNow = Date.now();
-  const ctx = await startServer({
-    otpTtlMs: 60_000,
-    otpMaxAttempts: 5,
-    authIpRateLimitMax: 20,
-    authEmailRateLimitMax: 20,
-    nowFn: () => fakeNow,
-  });
+test('join accepts formatted, lowercase, no-hyphen, and spaced family codes; separate creates isolate families', async () => {
+  const ctx = await startServer({ joinIpRateLimitMax: 20, joinCodeRateLimitMax: 20 });
   try {
-    const email = 'test@esempio.it';
+    const f1 = await createFamily(ctx, { deviceId: 'tab', deviceName: 'Tablet' });
+    const f2 = await createFamily(ctx, { deviceId: 'other-tab', deviceName: 'Altro Tablet' });
+    assert.notEqual(f1.json.familyId, f2.json.familyId);
+    assert.notEqual(f1.json.familyCode, f2.json.familyCode);
 
-    // Scaduto
-    await req(ctx.baseUrl, 'POST', '/api/auth/request-code', { body: { email } });
-    const expiredCode = ctx.mailer.lastCodeFor(email);
-    fakeNow += 61_000;
-    const expRes = await req(ctx.baseUrl, 'POST', '/api/auth/verify-code', {
-      body: { email, code: expiredCode, deviceId: 'd1' },
-    });
-    assert.equal(expRes.status, 410);
+    const raw = f1.json.familyCode;
+    const lower = raw.toLowerCase();
+    const compact = raw.replace(/-/g, '').toLowerCase();
+    const spaced = raw.replace(/-/g, ' ');
+    const bodyOnly = raw.slice(3).replace(/-/g, '');
 
-    // Tentativi esauriti (5 errori -> 429 e codice invalidato)
-    await req(ctx.baseUrl, 'POST', '/api/auth/request-code', { body: { email } });
-    const realCode = ctx.mailer.lastCodeFor(email);
-    const wrongCode = realCode === '000000' ? '111111' : '000000';
-    for (let i = 1; i <= 4; i += 1) {
-      const r = await req(ctx.baseUrl, 'POST', '/api/auth/verify-code', {
-        body: { email, code: wrongCode, deviceId: 'd1' },
-      });
-      assert.equal(r.status, 401);
+    const d2 = await joinFamily(ctx, lower, { deviceId: 'd2', deviceName: 'Telefono 2' });
+    const d3 = await joinFamily(ctx, compact, { deviceId: 'd3', deviceName: 'Telefono 3' });
+    const d4 = await joinFamily(ctx, spaced, { deviceId: 'd4', deviceName: 'Telefono 4' });
+    const d5 = await joinFamily(ctx, bodyOnly, { deviceId: 'd5', deviceName: 'Telefono 5' });
+
+    for (const joined of [d2, d3, d4, d5]) {
+      assert.equal(joined.json.familyId, f1.json.familyId);
+      assert.ok(joined.json.deviceToken);
+      assert.equal(JSON.stringify(joined.json).includes(raw), false);
     }
-    const fifth = await req(ctx.baseUrl, 'POST', '/api/auth/verify-code', {
-      body: { email, code: wrongCode, deviceId: 'd1' },
-    });
-    assert.equal(fifth.status, 429);
-
-    // Anche il codice giusto ora non funziona più
-    const afterLock = await req(ctx.baseUrl, 'POST', '/api/auth/verify-code', {
-      body: { email, code: realCode, deviceId: 'd1' },
-    });
-    assert.equal(afterLock.status, 401);
-  } finally {
-    await ctx.close();
-  }
-});
-
-test('email OTP rate limits per email and per trailing X-Forwarded-For IP', async () => {
-  const ctx = await startServer({
-    authEmailRateLimitMax: 2,
-    authIpRateLimitMax: 3,
-    authRateLimitWindowMs: 60_000,
-  });
-  try {
-    // Limite per email (2)
-    assert.equal((await req(ctx.baseUrl, 'POST', '/api/auth/request-code', {
-      headers: { 'X-Forwarded-For': '10.0.0.1, 203.0.113.10' },
-      body: { email: 'uno@esempio.it' },
-    })).status, 200);
-    assert.equal((await req(ctx.baseUrl, 'POST', '/api/auth/request-code', {
-      headers: { 'X-Forwarded-For': '10.0.0.2, 203.0.113.11' },
-      body: { email: 'uno@esempio.it' },
-    })).status, 200);
-    assert.equal((await req(ctx.baseUrl, 'POST', '/api/auth/request-code', {
-      headers: { 'X-Forwarded-For': '10.0.0.3, 203.0.113.12' },
-      body: { email: 'uno@esempio.it' },
-    })).status, 429);
-
-    // Limite per trailing IP (3) non aggirabile cambiando il primo IP
-    const ipH = (spoof) => ({ 'X-Forwarded-For': `${spoof}, 198.51.100.55` });
-    assert.equal((await req(ctx.baseUrl, 'POST', '/api/auth/request-code', { headers: ipH('1.1.1.1'), body: { email: 'a@esempio.it' } })).status, 200);
-    assert.equal((await req(ctx.baseUrl, 'POST', '/api/auth/request-code', { headers: ipH('2.2.2.2'), body: { email: 'b@esempio.it' } })).status, 200);
-    assert.equal((await req(ctx.baseUrl, 'POST', '/api/auth/request-code', { headers: ipH('3.3.3.3'), body: { email: 'c@esempio.it' } })).status, 200);
-    assert.equal((await req(ctx.baseUrl, 'POST', '/api/auth/request-code', { headers: ipH('4.4.4.4'), body: { email: 'd@esempio.it' } })).status, 429);
-  } finally {
-    await ctx.close();
-  }
-});
-
-test('missing SMTP returns 503 generic error without leaking code', async () => {
-  const unconfigured = createFakeMailer({ configured: false });
-  const ctx = await startServer({ mailTransport: unconfigured });
-  try {
-    const r = await req(ctx.baseUrl, 'POST', '/api/auth/request-code', {
-      body: { email: 'mamma@esempio.it' },
-    });
-    assert.equal(r.status, 503);
-    assert.equal(unconfigured.sent.length, 0);
-  } finally {
-    await ctx.close();
-  }
-});
-
-test('same email on 2 devices shares familyId; different emails get separate families', async () => {
-  const ctx = await startServer();
-  try {
-    const d1 = await authDevice(ctx, { email: 'rossi@esempio.it', deviceId: 'tab', deviceName: 'Tablet' });
-    const d2 = await authDevice(ctx, { email: 'ROSSI@esempio.it', deviceId: 'phone', deviceName: 'Telefono' });
-    const other = await authDevice(ctx, { email: 'bianchi@esempio.it', deviceId: 'other-tab', deviceName: 'Altro' });
-
-    assert.equal(d1.json.familyId, d2.json.familyId);
-    assert.notEqual(d1.json.familyId, other.json.familyId);
 
     const today = getRomeDayKey();
     await req(ctx.baseUrl, 'POST', '/api/usage/deltas', {
-      token: d1.json.deviceToken,
-      body: { deltas: [{ eventId: 'rossi-1', dayKey: today, packageName: 'com.epicgames.fortnite', seconds: 1200 }] },
+      token: f1.json.deviceToken,
+      body: { deltas: [{ eventId: 'fam1-1', dayKey: today, packageName: 'com.epicgames.fortnite', seconds: 1200 }] },
     });
     await req(ctx.baseUrl, 'POST', '/api/usage/deltas', {
       token: d2.json.deviceToken,
-      body: { deltas: [{ eventId: 'rossi-2', dayKey: today, packageName: 'com.mojang.minecraftpe', seconds: 600 }] },
+      body: { deltas: [{ eventId: 'fam1-2', dayKey: today, packageName: 'com.mojang.minecraftpe', seconds: 600 }] },
     });
 
-    const rossiToday = await req(ctx.baseUrl, 'GET', '/api/usage/today', { token: d1.json.deviceToken });
-    const bianchiToday = await req(ctx.baseUrl, 'GET', '/api/usage/today', { token: other.json.deviceToken });
-    assert.equal(rossiToday.json.totals.byCategory.giochi.usedSeconds, 1800);
-    assert.equal(bianchiToday.json.totals.byCategory.giochi.usedSeconds, 0);
+    const f1Today = await req(ctx.baseUrl, 'GET', '/api/usage/today', { token: f1.json.deviceToken });
+    const f2Today = await req(ctx.baseUrl, 'GET', '/api/usage/today', { token: f2.json.deviceToken });
+    assert.equal(f1Today.json.totals.byCategory.giochi.usedSeconds, 1800);
+    assert.equal(f2Today.json.totals.byCategory.giochi.usedSeconds, 0);
   } finally {
     await ctx.close();
+  }
+});
+
+test('join returns identical generic 401 for wrong valid-format and invalid-format codes', async () => {
+  const ctx = await startServer({ joinIpRateLimitMax: 20, joinCodeRateLimitMax: 20 });
+  try {
+    await createFamily(ctx);
+    const rBadValid = await req(ctx.baseUrl, 'POST', '/api/families/join', {
+      body: { familyCode: 'TF-AAAA-BBBB-CCCC', deviceId: 'x1' },
+    });
+    const rBadFmt = await req(ctx.baseUrl, 'POST', '/api/families/join', {
+      body: { familyCode: 'not-a-code', deviceId: 'x2' },
+    });
+    const rEmpty = await req(ctx.baseUrl, 'POST', '/api/families/join', {
+      body: { familyCode: '', deviceId: 'x3' },
+    });
+    assert.equal(rBadValid.status, 401);
+    assert.equal(rBadFmt.status, 401);
+    assert.equal(rEmpty.status, 401);
+    assert.deepEqual(rBadValid.json, rBadFmt.json);
+    assert.deepEqual(rBadValid.json, rEmpty.json);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('create and join enforce rate limits per trailing X-Forwarded-For IP and per attempted code', async () => {
+  const ctx = await startServer({
+    createIpRateLimitMax: 2,
+    joinIpRateLimitMax: 3,
+    joinCodeRateLimitMax: 2,
+    createRateLimitWindowMs: 60_000,
+    joinRateLimitWindowMs: 60_000,
+  });
+  try {
+    // Rate limit create per trailing IP (cannot bypass by changing leading spoofed IP)
+    const createH = (spoof) => ({ 'X-Forwarded-For': `${spoof}, 203.0.113.99` });
+    assert.equal((await req(ctx.baseUrl, 'POST', '/api/families/create', { headers: createH('1.1.1.1'), body: { deviceId: 'c1' } })).status, 201);
+    assert.equal((await req(ctx.baseUrl, 'POST', '/api/families/create', { headers: createH('2.2.2.2'), body: { deviceId: 'c2' } })).status, 201);
+    const c3 = await req(ctx.baseUrl, 'POST', '/api/families/create', { headers: createH('3.3.3.3'), body: { deviceId: 'c3' } });
+    assert.equal(c3.status, 429);
+    assert.ok(c3.headers.get('retry-after'));
+
+    // Rate limit join per attempted code across different IPs
+    assert.equal((await req(ctx.baseUrl, 'POST', '/api/families/join', {
+      headers: { 'X-Forwarded-For': '10.0.0.1, 198.51.100.1' },
+      body: { familyCode: 'TF-AAAA-BBBB-CCCC', deviceId: 'j1' },
+    })).status, 401);
+    assert.equal((await req(ctx.baseUrl, 'POST', '/api/families/join', {
+      headers: { 'X-Forwarded-For': '10.0.0.2, 198.51.100.2' },
+      body: { familyCode: 'tf aaaa bbbb cccc', deviceId: 'j2' },
+    })).status, 401);
+    assert.equal((await req(ctx.baseUrl, 'POST', '/api/families/join', {
+      headers: { 'X-Forwarded-For': '10.0.0.3, 198.51.100.3' },
+      body: { familyCode: 'TFAAAABBBBCCCC', deviceId: 'j3' },
+    })).status, 429);
+
+    // Rate limit join per trailing IP across different codes
+    const joinH = (spoof) => ({ 'X-Forwarded-For': `${spoof}, 198.51.100.55` });
+    assert.equal((await req(ctx.baseUrl, 'POST', '/api/families/join', { headers: joinH('1.1.1.1'), body: { familyCode: 'TF-CCCC-DDDD-EEEE' } })).status, 401);
+    assert.equal((await req(ctx.baseUrl, 'POST', '/api/families/join', { headers: joinH('2.2.2.2'), body: { familyCode: 'TF-EEEE-FFFF-GGGG' } })).status, 401);
+    assert.equal((await req(ctx.baseUrl, 'POST', '/api/families/join', { headers: joinH('3.3.3.3'), body: { familyCode: 'TF-GGGG-HHHH-JJJJ' } })).status, 401);
+    assert.equal((await req(ctx.baseUrl, 'POST', '/api/families/join', { headers: joinH('4.4.4.4'), body: { familyCode: 'TF-JJJJ-KKKK-MMMM' } })).status, 429);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('regenerate-code invalidates old code without invalidating existing device tokens', async () => {
+  const ctx = await startServer({ joinIpRateLimitMax: 20, joinCodeRateLimitMax: 20, verifyCodeIpRateLimitMax: 20 });
+  try {
+    // Requires auth
+    assert.equal((await req(ctx.baseUrl, 'POST', '/api/families/regenerate-code')).status, 401);
+
+    const d1 = await createFamily(ctx, { deviceId: 'tab-1', deviceName: 'Tablet' });
+    const oldCode = d1.json.familyCode;
+    const token1 = d1.json.deviceToken;
+
+    const d2 = await joinFamily(ctx, oldCode, { deviceId: 'phone-2', deviceName: 'Telefono' });
+    const token2 = d2.json.deviceToken;
+
+    const regen = await req(ctx.baseUrl, 'POST', '/api/families/regenerate-code', { token: token1 });
+    assert.equal(regen.status, 200);
+    assert.equal(regen.json.ok, true);
+    const newCode = regen.json.familyCode;
+    assert.match(newCode, FAMILY_CODE_RE);
+    assert.notEqual(newCode, oldCode);
+
+    // Old code no longer joins or verifies
+    assert.equal((await req(ctx.baseUrl, 'POST', '/api/families/join', {
+      body: { familyCode: oldCode, deviceId: 'd3' },
+    })).status, 401);
+    assert.equal((await req(ctx.baseUrl, 'POST', '/api/families/verify-code', {
+      token: token1,
+      body: { familyCode: oldCode },
+    })).status, 401);
+
+    // New code joins and verifies
+    const d3 = await joinFamily(ctx, newCode, { deviceId: 'd3', deviceName: 'Tablet 2' });
+    assert.equal(d3.json.familyId, d1.json.familyId);
+
+    // Existing device tokens keep working
+    assert.equal((await req(ctx.baseUrl, 'GET', '/api/config', { token: token1 })).status, 200);
+    assert.equal((await req(ctx.baseUrl, 'GET', '/api/config', { token: token2 })).status, 200);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('verify-code checks code without adding devices, scopes to auth family, and rate-limits strictly', async () => {
+  const ctx = await startServer({
+    verifyCodeIpRateLimitMax: 4,
+    verifyCodeTargetRateLimitMax: 4,
+    verifyCodeRateLimitWindowMs: 60_000,
+  });
+  try {
+    const fA = await createFamily(ctx, { deviceId: 'dev-a', deviceName: 'A' });
+    const fB = await createFamily(ctx, { deviceId: 'dev-b', deviceName: 'B' });
+
+    // Valid (lowercase, no hyphens) for own family -> 200 { ok: true }
+    const okRes = await req(ctx.baseUrl, 'POST', '/api/families/verify-code', {
+      token: fA.json.deviceToken,
+      body: { familyCode: fA.json.familyCode.toLowerCase().replace(/-/g, '') },
+    });
+    assert.equal(okRes.status, 200);
+    assert.deepEqual(okRes.json, { ok: true });
+
+    // Code from Family B with Family A token -> 401 { ok: false }
+    const wrongFam = await req(ctx.baseUrl, 'POST', '/api/families/verify-code', {
+      token: fA.json.deviceToken,
+      body: { familyCode: fB.json.familyCode },
+    });
+    assert.equal(wrongFam.status, 401);
+    assert.equal(wrongFam.json.ok, false);
+
+    // Unauthenticated valid code -> 200 { ok: true }
+    const unauthOk = await req(ctx.baseUrl, 'POST', '/api/families/verify-code', {
+      body: { familyCode: fB.json.familyCode },
+    });
+    assert.equal(unauthOk.status, 200);
+    assert.deepEqual(unauthOk.json, { ok: true });
+
+    // Does not add any device
+    const devsA = await req(ctx.baseUrl, 'GET', '/api/devices', { token: fA.json.deviceToken });
+    assert.equal(devsA.json.devices.length, 1);
+
+    // 4th attempt allowed (wrong), 5th attempt -> 429
+    const r4 = await req(ctx.baseUrl, 'POST', '/api/families/verify-code', {
+      token: fA.json.deviceToken,
+      body: { familyCode: 'TF-AAAA-BBBB-CCCC' },
+    });
+    assert.equal(r4.status, 401);
+    const r5 = await req(ctx.baseUrl, 'POST', '/api/families/verify-code', {
+      token: fA.json.deviceToken,
+      body: { familyCode: fA.json.familyCode },
+    });
+    assert.equal(r5.status, 429);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('pre-existing legacy email-created family keeps working with existing device token', async () => {
+  const dataDir = makeTempDir();
+  const legacyToken = 'legacy-secret-token-for-test-only';
+  const legacyState = {
+    schemaVersion: 2,
+    families: {
+      fam_legacy: {
+        familyId: 'fam_legacy',
+        email: 'vecchia@esempio.it',
+        createdAtMs: 1_700_000_000_000,
+        config: {
+          childName: 'Sofia',
+          avatarColorHex: '#1A73E8',
+          warningThresholdMinutes: 10,
+          globalDailyLimitMinutes: null,
+          deviceDailyLimitMinutes: null,
+          devicePerDayLimits: {},
+          deviceLimitOverrides: {},
+          defaultCategoryId: null,
+          exemptPackages: [],
+          categories: [],
+          appOverrides: {},
+          downtime: { enabled: false, startMinutes: 1260, endMinutes: 450, daysOfWeek: [1, 2, 3, 4, 5, 6, 7], exemptCategoryIds: [] },
+          dailyAdjustments: {},
+          updatedAtMs: 1_700_000_000_000,
+          updatedByDeviceId: 'dev_legacy',
+        },
+        configVersion: 1,
+        updatedAtMs: 1_700_000_000_000,
+        updatedByDeviceId: 'dev_legacy',
+        devices: {
+          dev_legacy: {
+            deviceId: 'dev_legacy',
+            deviceName: 'Vecchio Tablet',
+            tokenHash: hashToken(legacyToken),
+            createdAtMs: 1_700_000_000_000,
+            lastSeenAtMs: 1_700_000_000_000,
+            appVersion: '1.6',
+            permissions: { usageStats: true, overlay: true, accessibility: false, notifications: true, batteryUnrestricted: true, deviceAdmin: false },
+          },
+        },
+        pairingCodes: {},
+        seenEventIds: {},
+        usageByDay: {},
+      },
+    },
+    authCodes: {},
+  };
+  fs.writeFileSync(path.join(dataDir, 'state.json'), JSON.stringify(legacyState, null, 2));
+
+  const ctx = await startServer({ dataDir });
+  try {
+    const cfg = await req(ctx.baseUrl, 'GET', '/api/config', { token: legacyToken });
+    assert.equal(cfg.status, 200);
+    assert.equal(cfg.json.config.childName, 'Sofia');
+
+    // Legacy family can generate a family code with regenerate-code and then verify/join
+    const regen = await req(ctx.baseUrl, 'POST', '/api/families/regenerate-code', { token: legacyToken });
+    assert.equal(regen.status, 200);
+    assert.match(regen.json.familyCode, FAMILY_CODE_RE);
+
+    const verify = await req(ctx.baseUrl, 'POST', '/api/families/verify-code', {
+      token: legacyToken,
+      body: { familyCode: regen.json.familyCode },
+    });
+    assert.equal(verify.status, 200);
+    assert.deepEqual(verify.json, { ok: true });
+  } finally {
+    await ctx.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
 
@@ -277,7 +436,7 @@ test('legacy pairing code still works as secondary fallback with trailing XFF ra
     nowFn: () => fakeNow,
   });
   try {
-    const f = await authDevice(ctx, { email: 'pair@esempio.it', deviceId: 'dev-1', deviceName: 'Tablet' });
+    const f = await createFamily(ctx, { deviceId: 'dev-1', deviceName: 'Tablet' });
     const token1 = f.json.deviceToken;
 
     const codeRes = await req(ctx.baseUrl, 'POST', '/api/pairing/code', { token: token1 });
@@ -289,14 +448,12 @@ test('legacy pairing code still works as secondary fallback with trailing XFF ra
     assert.equal(redeem1.status, 201);
     assert.equal(redeem1.json.familyId, f.json.familyId);
 
-    // Same code cannot be reused
     const redeem2 = await req(ctx.baseUrl, 'POST', '/api/pairing/redeem', {
       headers: { 'X-Forwarded-For': '2.2.2.2, 198.51.100.7' },
       body: { code: codeRes.json.code, deviceId: 'dev-3' },
     });
     assert.equal(redeem2.status, 404);
 
-    // 3rd attempt with same trailing IP -> 429
     const rl = await req(ctx.baseUrl, 'POST', '/api/pairing/redeem', {
       headers: { 'X-Forwarded-For': '3.3.3.3, 198.51.100.7' },
       body: { code: '123456', deviceId: 'dev-4' },
@@ -310,7 +467,7 @@ test('legacy pairing code still works as secondary fallback with trailing XFF ra
 test('auth rejects missing and wrong tokens', async () => {
   const ctx = await startServer();
   try {
-    await authDevice(ctx);
+    await createFamily(ctx);
     assert.equal((await req(ctx.baseUrl, 'GET', '/api/config')).status, 401);
     assert.equal((await req(ctx.baseUrl, 'GET', '/api/config', { token: 'wrong-token' })).status, 401);
     assert.equal((await req(ctx.baseUrl, 'GET', '/api/usage/today', { token: 'wrong' })).status, 401);
@@ -323,20 +480,18 @@ test('delta dedup, cross-device sum, expiration, extra time, resetAtMs and cap 3
   let fakeNow = Date.now();
   const ctx = await startServer({ nowFn: () => fakeNow });
   try {
-    const f = await authDevice(ctx, { email: 'sync@esempio.it', deviceId: 'tablet', deviceName: 'Tablet' });
-    const d2Auth = await authDevice(ctx, { email: 'sync@esempio.it', deviceId: 'mamma', deviceName: 'Telefono Mamma' });
+    const f = await createFamily(ctx, { deviceId: 'tablet', deviceName: 'Tablet' });
+    const d2Auth = await joinFamily(ctx, f.json.familyCode, { deviceId: 'mamma', deviceName: 'Telefono Mamma' });
     const token1 = f.json.deviceToken;
     const token2 = d2Auth.json.deviceToken;
     const today = getRomeDayKey(fakeNow);
 
-    // Single delta > 3600s rejected
     const huge = await req(ctx.baseUrl, 'POST', '/api/usage/deltas', {
       token: token1,
       body: { deltas: [{ eventId: 'huge', dayKey: today, packageName: 'com.roblox.client', seconds: 7200 }] },
     });
     assert.equal(huge.json.rejected, 1);
 
-    // Dedup + cross-device category sum -> 3600s blocks Giochi including Roblox
     const d1 = await req(ctx.baseUrl, 'POST', '/api/usage/deltas', {
       token: token1,
       body: {
@@ -362,7 +517,6 @@ test('delta dedup, cross-device sum, expiration, extra time, resetAtMs and cap 3
     assert.equal(d2.json.totals.byCategory.giochi.blocked, true);
     assert.ok(d2.json.totals.blockedPackages.includes('com.roblox.client'));
 
-    // Reset today rejects pre-reset offline delta & marks seen; accepts post-reset
     const preResetTs = fakeNow;
     fakeNow += 10_000;
     const reset = await req(ctx.baseUrl, 'POST', '/api/usage/reset-today', { token: token1 });
@@ -391,8 +545,8 @@ test('config LWW conflict resolution, tie-breaker, and future timestamp clamp (+
   let fakeNow = 1_766_480_000_000;
   const ctx = await startServer({ nowFn: () => fakeNow });
   try {
-    const a = await authDevice(ctx, { email: 'lww@esempio.it', deviceId: 'dev-a', deviceName: 'A' });
-    const b = await authDevice(ctx, { email: 'lww@esempio.it', deviceId: 'dev-b', deviceName: 'B' });
+    const a = await createFamily(ctx, { deviceId: 'dev-a', deviceName: 'A' });
+    const b = await joinFamily(ctx, a.json.familyCode, { deviceId: 'dev-b', deviceName: 'B' });
     const tokenA = a.json.deviceToken;
     const tokenB = b.json.deviceToken;
 
@@ -406,7 +560,6 @@ test('config LWW conflict resolution, tie-breaker, and future timestamp clamp (+
     assert.equal(rFuture.status, 200);
     assert.equal(rFuture.json.updatedAtMs, fakeNow + 5 * 60 * 1000);
 
-    // Older write from B -> 409
     const cfgOld = structuredClone(a.json.config);
     cfgOld.childName = 'Vecchio';
     cfgOld.updatedAtMs = fakeNow + 1000;
@@ -416,7 +569,6 @@ test('config LWW conflict resolution, tie-breaker, and future timestamp clamp (+
     });
     assert.equal(rStale.status, 409);
 
-    // Tie-breaker dev-b > dev-a
     const cfgTie = structuredClone(rFuture.json.config);
     cfgTie.childName = 'Giulia';
     cfgTie.updatedAtMs = rFuture.json.updatedAtMs;
@@ -437,15 +589,15 @@ test('heartbeat ignores accessibility/deviceAdmin, persistence across restart, r
   let token1;
   let token2;
   try {
-    const f = await authDevice(ctx1, { email: 'hb@esempio.it', deviceId: 'tab-1', deviceName: 'Tablet vecchio' });
-    const f2 = await authDevice(ctx1, { email: 'hb@esempio.it', deviceId: 'phone-2', deviceName: 'Telefono Papà' });
+    const f = await createFamily(ctx1, { deviceId: 'tab-1', deviceName: 'Tablet vecchio' });
+    const f2 = await joinFamily(ctx1, f.json.familyCode, { deviceId: 'phone-2', deviceName: 'Telefono Papà' });
     token1 = f.json.deviceToken;
     token2 = f2.json.deviceToken;
 
     const hb = await req(ctx1.baseUrl, 'POST', '/api/devices/heartbeat', {
       token: token2,
       body: {
-        appVersion: '1.5',
+        appVersion: '1.7',
         permissions: {
           usageStats: true,
           overlay: false,
@@ -457,7 +609,6 @@ test('heartbeat ignores accessibility/deviceAdmin, persistence across restart, r
       },
     });
     assert.equal(hb.status, 200);
-    assert.equal(hb.json.email, 'hb@esempio.it');
     const dev2 = hb.json.devices.find((d) => d.deviceId === 'phone-2');
     assert.deepEqual(dev2.revokedPermissions.sort(), ['batteryUnrestricted', 'overlay']);
 
@@ -480,7 +631,6 @@ test('heartbeat ignores accessibility/deviceAdmin, persistence across restart, r
     const today = await req(ctx2.baseUrl, 'GET', '/api/usage/today', { token: token1 });
     assert.equal(today.json.totals.byCategory.film.usedSeconds, 600);
     const devices = await req(ctx2.baseUrl, 'GET', '/api/devices', { token: token1 });
-    assert.equal(devices.json.email, 'hb@esempio.it');
     assert.equal(devices.json.devices.find((d) => d.deviceId === 'tab-1').deviceName, 'Galaxy Tab S8');
 
     const del = await req(ctx2.baseUrl, 'DELETE', '/api/devices/phone-2', { token: token1 });
@@ -495,9 +645,9 @@ test('heartbeat ignores accessibility/deviceAdmin, persistence across restart, r
 test('defaultCategoryId and per-device limits work coherently on server', async () => {
   const ctx = await startServer();
   try {
-    const tab = await authDevice(ctx, { email: 'cat@esempio.it', deviceId: 'tablet', deviceName: 'Tablet' });
-    const phone = await authDevice(ctx, { email: 'cat@esempio.it', deviceId: 'phone', deviceName: 'Telefono' });
-    const free = await authDevice(ctx, { email: 'cat@esempio.it', deviceId: 'free', deviceName: 'Studio' });
+    const tab = await createFamily(ctx, { deviceId: 'tablet', deviceName: 'Tablet' });
+    const phone = await joinFamily(ctx, tab.json.familyCode, { deviceId: 'phone', deviceName: 'Telefono' });
+    const free = await joinFamily(ctx, tab.json.familyCode, { deviceId: 'free', deviceName: 'Studio' });
     const today = getRomeDayKey();
 
     const cfg = structuredClone(tab.json.config);
@@ -541,89 +691,16 @@ test('defaultCategoryId and per-device limits work coherently on server', async 
   }
 });
 
-test('PIN reset OTP has isolated purpose, does not create devices or change tokens, enforces expiry/attempts', async () => {
-  let fakeNow = Date.now();
-  const ctx = await startServer({
-    otpTtlMs: 60_000,
-    otpMaxAttempts: 5,
-    authIpRateLimitMax: 20,
-    authEmailRateLimitMax: 20,
-    nowFn: () => fakeNow,
-  });
-  try {
-    const dev = await authDevice(ctx, { email: 'pin@esempio.it', deviceId: 'tab-1', deviceName: 'Tablet' });
-    const token = dev.json.deviceToken;
-
-    // Senza token -> 401
-    assert.equal((await req(ctx.baseUrl, 'POST', '/api/auth/pin-reset/request-code')).status, 401);
-
-    // Codice login NON vale per pin-reset
-    await req(ctx.baseUrl, 'POST', '/api/auth/request-code', { body: { email: 'pin@esempio.it' } });
-    const loginCode = ctx.mailer.lastCodeFor('pin@esempio.it');
-    const cross1 = await req(ctx.baseUrl, 'POST', '/api/auth/pin-reset/verify-code', {
-      token,
-      body: { code: loginCode },
-    });
-    assert.equal(cross1.status, 401);
-
-    // Richiede codice reset PIN
-    const reqReset = await req(ctx.baseUrl, 'POST', '/api/auth/pin-reset/request-code', { token });
-    assert.equal(reqReset.status, 200);
-    const resetCode = ctx.mailer.lastCodeFor('pin@esempio.it');
-    assert.match(resetCode, /^\d{6}$/);
-
-    // Codice pin-reset NON vale per login!
-    const cross2 = await req(ctx.baseUrl, 'POST', '/api/auth/verify-code', {
-      body: { email: 'pin@esempio.it', code: resetCode, deviceId: 'evil-dev' },
-    });
-    assert.equal(cross2.status, 401);
-
-    // Scaduto -> 410
-    fakeNow += 61_000;
-    assert.equal((await req(ctx.baseUrl, 'POST', '/api/auth/pin-reset/verify-code', {
-      token,
-      body: { code: resetCode },
-    })).status, 410);
-
-    // Tentativi esauriti -> 429
-    await req(ctx.baseUrl, 'POST', '/api/auth/pin-reset/request-code', { token });
-    const realReset2 = ctx.mailer.lastCodeFor('pin@esempio.it');
-    const bad = realReset2 === '000000' ? '111111' : '000000';
-    for (let i = 0; i < 4; i += 1) {
-      assert.equal((await req(ctx.baseUrl, 'POST', '/api/auth/pin-reset/verify-code', { token, body: { code: bad } })).status, 401);
-    }
-    assert.equal((await req(ctx.baseUrl, 'POST', '/api/auth/pin-reset/verify-code', { token, body: { code: bad } })).status, 429);
-
-    // Happy path: verifica e conferma che numero dispositivi e token restano invariati
-    await req(ctx.baseUrl, 'POST', '/api/auth/pin-reset/request-code', { token });
-    const realReset3 = ctx.mailer.lastCodeFor('pin@esempio.it');
-    const ok = await req(ctx.baseUrl, 'POST', '/api/auth/pin-reset/verify-code', {
-      token,
-      body: { code: realReset3 },
-    });
-    assert.equal(ok.status, 200);
-    assert.equal(ok.json.authorized, true);
-
-    const devices = await req(ctx.baseUrl, 'GET', '/api/devices', { token });
-    assert.equal(devices.json.devices.length, 1);
-    assert.equal(devices.json.devices[0].deviceId, 'tab-1');
-  } finally {
-    await ctx.close();
-  }
-});
-
 test('stats endpoint returns 7/30 day breakdowns, preserves recorded categoryId, supports legacy, prunes >90d', async () => {
   const ctx = await startServer();
   try {
-    const tab = await authDevice(ctx, { email: 'stats@esempio.it', deviceId: 'tab', deviceName: 'Tablet' });
-    const phone = await authDevice(ctx, { email: 'stats@esempio.it', deviceId: 'phone', deviceName: 'Telefono' });
+    const tab = await createFamily(ctx, { deviceId: 'tab', deviceName: 'Tablet' });
+    const phone = await joinFamily(ctx, tab.json.familyCode, { deviceId: 'phone', deviceName: 'Telefono' });
     const today = getRomeDayKey();
 
-    // Validazione intervallo
     assert.equal((await req(ctx.baseUrl, 'GET', '/api/stats?days=200', { token: tab.json.deviceToken })).status, 400);
     assert.equal((await req(ctx.baseUrl, 'GET', '/api/stats?days=0', { token: tab.json.deviceToken })).status, 400);
 
-    // Registra delta con categoryId esplicito 'giochi'
     await req(ctx.baseUrl, 'POST', '/api/usage/deltas', {
       token: tab.json.deviceToken,
       body: { deltas: [{ eventId: 's1', dayKey: today, packageName: 'com.epicgames.fortnite', categoryId: 'giochi', seconds: 1800 }] },
@@ -633,7 +710,6 @@ test('stats endpoint returns 7/30 day breakdowns, preserves recorded categoryId,
       body: { deltas: [{ eventId: 's2', dayKey: today, packageName: 'com.netflix.mediaclient', categoryId: 'film', seconds: 1200 }] },
     });
 
-    // Inserisce direttamente un record legacy (>90 giorni fa) per verificare potatura e un record legacy recente
     const family = ctx.store.state.families[tab.json.familyId];
     family.usageByDay['2020-01-01'] = { resetVersion: 0, byDevicePackage: { tab: { 'com.roblox.client': 900 } } };
     ctx.store.save();
@@ -647,10 +723,8 @@ test('stats endpoint returns 7/30 day breakdowns, preserves recorded categoryId,
     assert.equal(s7.json.byDevice.tab.totalSeconds, 1800);
     assert.equal(s7.json.byDevice.phone.totalSeconds, 1200);
     assert.equal(s7.json.byPackage['com.epicgames.fortnite'].totalSeconds, 1800);
-    // Record >90 giorni potato automaticamente
     assert.equal(Boolean(family.usageByDay['2020-01-01']), false);
 
-    // Sposta Fortnite a Film nella config: lo storico registrato mantiene 'giochi'!
     const moved = structuredClone(tab.json.config);
     moved.categories = moved.categories.map((c) =>
       c.id === 'giochi' ? { ...c, packages: c.packages.filter((p) => p !== 'com.epicgames.fortnite') } :
@@ -667,75 +741,6 @@ test('stats endpoint returns 7/30 day breakdowns, preserves recorded categoryId,
     assert.equal(s30.json.byCategory.giochi.totalSeconds, 1800);
     assert.equal(s30.json.byCategory.film.totalSeconds, 1200);
   } finally {
-    await ctx.close();
-  }
-});
-
-test('SMTP failures log safe phase and smtpCode without leaking email, OTP, password, or AUTH payload', async () => {
-  const email = 'segreto.genitore@esempio.it';
-  const password = 'VerySecretPassword!42';
-  const authPayload = Buffer.from(`\0${email}\0${password}`, 'utf8').toString('base64');
-  let capturedCode = null;
-  let failWith = null;
-
-  const mailer = {
-    isConfigured: () => true,
-    async sendOtpEmail({ code }) {
-      capturedCode = code;
-      if (failWith) {
-        throw failWith(code);
-      }
-    },
-  };
-
-  const ctx = await startServer({ mailTransport: mailer, authIpRateLimitMax: 20, authEmailRateLimitMax: 20 });
-  const logs = [];
-  const origError = console.error;
-  console.error = (...args) => logs.push(args.map(String).join(' '));
-
-  try {
-    // Success first to obtain a valid token for pin-reset
-    const login = await req(ctx.baseUrl, 'POST', '/api/auth/request-code', { body: { email } });
-    assert.equal(login.status, 200);
-    const verified = await req(ctx.baseUrl, 'POST', '/api/auth/verify-code', {
-      body: { email, code: capturedCode, deviceId: 'dev-log-test', deviceName: 'Test' },
-    });
-    assert.equal(verified.status, 200);
-    const token = verified.json.deviceToken;
-
-    // Login OTP failure
-    failWith = (code) =>
-      new SmtpError(`535 failed for ${email} otp=${code} pass=${password} AUTH PLAIN ${authPayload}`, {
-        phase: 'auth-login',
-        smtpCode: 535,
-      });
-    const rAuth = await req(ctx.baseUrl, 'POST', '/api/auth/request-code', { body: { email } });
-    assert.equal(rAuth.status, 503);
-    const authOtp = capturedCode;
-    assert.equal(JSON.stringify(rAuth.json).includes('535'), false);
-
-    // PIN reset OTP failure
-    failWith = (code) =>
-      new SmtpError(`421 temporary failure ${email} otp=${code} AUTH PLAIN ${authPayload}`, {
-        phase: 'rcpt',
-        smtpCode: 421,
-      });
-    const rPin = await req(ctx.baseUrl, 'POST', '/api/auth/pin-reset/request-code', { token });
-    assert.equal(rPin.status, 503);
-    const pinOtp = capturedCode;
-    assert.equal(JSON.stringify(rPin.json).includes('421'), false);
-
-    assert.equal(logs.length, 2);
-    assert.match(logs[0], /\[auth\].*\[phase=auth-login smtpCode=535\]/);
-    assert.match(logs[1], /\[pin-reset\].*\[phase=rcpt smtpCode=421\]/);
-
-    const combined = logs.join('\n');
-    assert.equal(combined.includes(email), false, 'Must not log full email');
-    assert.equal(combined.includes(authOtp), false, 'Must not log login OTP');
-    assert.equal(combined.includes(pinOtp), false, 'Must not log pin-reset OTP');
-    assert.equal(combined.includes(authPayload), false, 'Must not log AUTH payload');
-  } finally {
-    console.error = origError;
     await ctx.close();
   }
 });

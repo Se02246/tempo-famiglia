@@ -586,7 +586,7 @@ fun ControlsScreen(
                     Text("Cambia", color = TempoColors.Primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
                 TextButton(onClick = onOpenForgotPin) {
-                    Text("PIN dimenticato? Recupera via email", fontSize = 12.sp, color = TempoColors.Primary)
+                    Text("PIN dimenticato? Recupera con codice famiglia", fontSize = 12.sp, color = TempoColors.Primary)
                 }
                 HorizontalDivider(color = TempoColors.Divider)
                 Row(

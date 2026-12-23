@@ -508,22 +508,29 @@ class LimitEngineTest {
     }
 
     @Test
-    fun authValidationEmailOtpAndErrorMessages() {
-        assertEquals("mamma@esempio.it", AuthValidation.normalizeEmail("  Mamma@Esempio.IT  "))
-        assertTrue(AuthValidation.isValidEmail("mamma@esempio.it"))
-        assertFalse(AuthValidation.isValidEmail("mamma@"))
-        assertFalse(AuthValidation.isValidEmail("senza-chiocciola.it"))
-        assertFalse(AuthValidation.isValidEmail("a@b.it\r\nBcc: x@y.it"))
+    fun authValidationFamilyCodeFormattingMaskingAndErrors() {
+        assertEquals("TFABCDEFGHJKMN", AuthValidation.normalizeFamilyCode("TF-ABCD-EFGH-JKMN"))
+        assertEquals("TFABCDEFGHJKMN", AuthValidation.normalizeFamilyCode("  tf abcd efgh jkmn  "))
+        assertEquals("TFABCDEFGHJKMN", AuthValidation.normalizeFamilyCode("tfabcdefghjkmn"))
+        assertEquals("TFABCDEFGHJKMN", AuthValidation.normalizeFamilyCode("ABCD-EFGH-JKMN"))
+        assertEquals("TF-ABCD-EFGH-JKMN", AuthValidation.formatFamilyCode("tfabcdefghjkmn"))
 
-        assertEquals("123456", AuthValidation.sanitizeOtpInput("12a3-4567"))
-        assertTrue(AuthValidation.isValidOtpCode("004291"))
-        assertFalse(AuthValidation.isValidOtpCode("12345"))
-        assertFalse(AuthValidation.isValidOtpCode("12345a"))
+        assertTrue(AuthValidation.isValidFamilyCode("TF-2345-6789-ABCD"))
+        // Ambiguous chars 0/O, 1/I/L and wrong lengths MUST be rejected
+        assertFalse(AuthValidation.isValidFamilyCode("TF-0BCD-EFGH-JKMN"))
+        assertFalse(AuthValidation.isValidFamilyCode("TF-OBCD-EFGH-JKMN"))
+        assertFalse(AuthValidation.isValidFamilyCode("TF-1BCD-EFGH-JKMN"))
+        assertFalse(AuthValidation.isValidFamilyCode("TF-IBCD-EFGH-JKMN"))
+        assertFalse(AuthValidation.isValidFamilyCode("TF-LBCD-EFGH-JKMN"))
+        assertFalse(AuthValidation.isValidFamilyCode("TF-ABCD-EFGH"))
+        assertFalse(AuthValidation.isValidFamilyCode(""))
 
-        assertTrue(AuthValidation.mapAuthErrorMessage(410).contains("scaduto"))
+        assertEquals("", AuthValidation.maskFamilyCode(""))
+        assertEquals("TF-••••-••••-••••", AuthValidation.maskFamilyCode("TF-ABCD-EFGH-JKMN"))
+
         assertTrue(AuthValidation.mapAuthErrorMessage(401).contains("non valido"))
+        assertTrue(AuthValidation.mapAuthErrorMessage(410).contains("codice famiglia"))
         assertTrue(AuthValidation.mapAuthErrorMessage(429).contains("Troppi tentativi"))
-        assertTrue(AuthValidation.mapAuthErrorMessage(503).contains("email"))
         assertTrue(AuthValidation.mapAuthErrorMessage(-1).contains("raggiungibile"))
     }
 

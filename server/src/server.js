@@ -2,16 +2,16 @@ import http from 'node:http';
 import {
   JsonStore,
   createDefaultConfig,
+  generateFamilyCode,
   generateId,
   generatePairingCode,
   generateSalt,
   generateToken,
-  hashOtp,
+  hashFamilyCode,
   hashToken,
-  normalizeEmail,
-  verifyOtpHash,
+  normalizeFamilyCode,
+  verifyFamilyCodeHash,
 } from './store.js';
-import { createSmtpMailer, formatSmtpErrorForLog } from './mailer.js';
 import { STATS_RETENTION_DAYS, computeDayTotals, computeHistory7Days, computeRangeStats } from './limits.js';
 import { TIME_ZONE, clampDeltaDayKey, getRomeDayKey } from './time.js';
 
@@ -122,6 +122,7 @@ function serializeDevices(family, todayKey) {
     .map((d) => ({
       deviceId: d.deviceId,
       deviceName: d.deviceName,
+      platform: d.platform || 'android',
       createdAtMs: d.createdAtMs,
       lastSeenAtMs: d.lastSeenAtMs,
       appVersion: d.appVersion || '',
@@ -384,19 +385,25 @@ export function createAppServer({
   pairingTtlMs = 10 * 60 * 1000,
   rateLimitMax = 10,
   rateLimitWindowMs = 10 * 60 * 1000,
-  otpTtlMs = 10 * 60 * 1000,
-  otpMaxAttempts = 5,
-  authIpRateLimitMax = 10,
-  authEmailRateLimitMax = 5,
-  authRateLimitWindowMs = 10 * 60 * 1000,
-  mailTransport = createSmtpMailer(),
+  createIpRateLimitMax = 10,
+  createRateLimitWindowMs = 10 * 60 * 1000,
+  joinIpRateLimitMax = 10,
+  joinCodeRateLimitMax = 5,
+  joinRateLimitWindowMs = 10 * 60 * 1000,
+  verifyCodeIpRateLimitMax = 5,
+  verifyCodeTargetRateLimitMax = 5,
+  verifyCodeRateLimitWindowMs = 10 * 60 * 1000,
+  regenRateLimitMax = 5,
   nowFn = () => Date.now(),
 } = {}) {
   const store = new JsonStore(dataDir);
   const pairingLimiter = new SlidingWindowRateLimiter(rateLimitMax, rateLimitWindowMs);
-  const authIpLimiter = new SlidingWindowRateLimiter(authIpRateLimitMax, authRateLimitWindowMs);
-  const authEmailLimiter = new SlidingWindowRateLimiter(authEmailRateLimitMax, authRateLimitWindowMs);
-  const verifyIpLimiter = new SlidingWindowRateLimiter(rateLimitMax * 2, rateLimitWindowMs);
+  const createIpLimiter = new SlidingWindowRateLimiter(createIpRateLimitMax, createRateLimitWindowMs);
+  const joinIpLimiter = new SlidingWindowRateLimiter(joinIpRateLimitMax, joinRateLimitWindowMs);
+  const joinCodeLimiter = new SlidingWindowRateLimiter(joinCodeRateLimitMax, joinRateLimitWindowMs);
+  const verifyCodeIpLimiter = new SlidingWindowRateLimiter(verifyCodeIpRateLimitMax, verifyCodeRateLimitWindowMs);
+  const verifyCodeTargetLimiter = new SlidingWindowRateLimiter(verifyCodeTargetRateLimitMax, verifyCodeRateLimitWindowMs);
+  const regenLimiter = new SlidingWindowRateLimiter(regenRateLimitMax, rateLimitWindowMs);
 
   function requireAuth(req, res) {
     const token = extractBearerToken(req);
@@ -436,10 +443,23 @@ export function createAppServer({
         return;
       }
 
-      // POST /api/auth/request-code (email OTP passwordless)
-      if (method === 'POST' && pathname === '/api/auth/request-code') {
+      // Email/OTP auth & pin-reset disabled permanently (410 Gone)
+      if (
+        method === 'POST' &&
+        (pathname === '/api/auth/request-code' ||
+          pathname === '/api/auth/verify-code' ||
+          pathname.startsWith('/api/auth/pin-reset/'))
+      ) {
+        sendJson(res, 410, {
+          error: 'Accesso e recupero via email disattivati. Usa il codice famiglia.',
+        });
+        return;
+      }
+
+      // POST /api/families/create — crea nuova famiglia con codice famiglia (restituito una sola volta)
+      if (method === 'POST' && pathname === '/api/families/create') {
         const clientKey = getClientKey(req);
-        const ipRl = authIpLimiter.check(clientKey, nowMs);
+        const ipRl = createIpLimiter.check(clientKey, nowMs);
         if (!ipRl.allowed) {
           sendJson(
             res,
@@ -451,190 +471,59 @@ export function createAppServer({
         }
 
         const body = await readJsonBody(req);
-        const email = normalizeEmail(body.email);
-        if (!email) {
-          sendJson(res, 400, { error: 'Inserisci un indirizzo email valido.' });
-          return;
-        }
-
-        const emailRl = authEmailLimiter.check(email, nowMs);
-        if (!emailRl.allowed) {
-          sendJson(
-            res,
-            429,
-            { error: 'Troppi codici richiesti per questa email. Riprova tra qualche minuto.' },
-            { 'Retry-After': String(emailRl.retryAfterSeconds) }
-          );
-          return;
-        }
-
-        if (!mailTransport || !mailTransport.isConfigured()) {
-          console.error('[auth] SMTP non configurato: impossibile inviare codice di accesso.');
-          sendJson(res, 503, { error: 'Invio email temporaneamente non disponibile. Riprova più tardi.' });
-          return;
-        }
-
-        const code = generatePairingCode();
-        const salt = generateSalt();
-        store.state.authCodes = store.state.authCodes || {};
-        store.state.authCodes[`login:${email}`] = {
-          purpose: 'login',
-          salt,
-          codeHash: hashOtp(code, salt),
-          createdAtMs: nowMs,
-          expiresAtMs: nowMs + otpTtlMs,
-          attempts: 0,
-          used: false,
-        };
-        store.save();
-
-        try {
-          await mailTransport.sendOtpEmail({
-            to: email,
-            code,
-            ttlMinutes: Math.max(1, Math.round(otpTtlMs / 60_000)),
-            purpose: 'login',
-          });
-        } catch (err) {
-          delete store.state.authCodes[`login:${email}`];
-          store.save();
-          console.error(formatSmtpErrorForLog("[auth] Errore durante l'invio SMTP del codice", err, [email, code]));
-          sendJson(res, 503, { error: 'Invio email temporaneamente non disponibile. Riprova più tardi.' });
-          return;
-        }
-
-        // Risposta sempre generica (nessuna enumerazione account, mai codice in risposta)
-        sendJson(res, 200, {
-          ok: true,
-          message: 'Se l\'indirizzo è valido, abbiamo inviato un codice di 6 cifre via email.',
-          ttlSeconds: Math.round(otpTtlMs / 1000),
-        });
-        return;
-      }
-
-      // POST /api/auth/verify-code (crea o riusa famiglia legata all'email)
-      if (method === 'POST' && pathname === '/api/auth/verify-code') {
-        const clientKey = getClientKey(req);
-        const ipRl = verifyIpLimiter.check(clientKey, nowMs);
-        if (!ipRl.allowed) {
-          sendJson(
-            res,
-            429,
-            { error: 'Troppi tentativi. Riprova più tardi.' },
-            { 'Retry-After': String(ipRl.retryAfterSeconds) }
-          );
-          return;
-        }
-
-        const body = await readJsonBody(req);
-        const email = normalizeEmail(body.email);
-        if (!email) {
-          sendJson(res, 400, { error: 'Inserisci un indirizzo email valido.' });
-          return;
-        }
-        const code = typeof body.code === 'string' ? body.code.replace(/\D/g, '') : '';
-        if (code.length !== 6) {
-          sendJson(res, 400, { error: 'Il codice deve avere 6 cifre.' });
-          return;
-        }
-
-        store.state.authCodes = store.state.authCodes || {};
-        const loginKey = `login:${email}`;
-        const entry = store.state.authCodes[loginKey];
-        if (!entry || entry.used || entry.purpose !== 'login') {
-          sendJson(res, 401, { error: 'Codice non valido o già utilizzato.' });
-          return;
-        }
-        if (entry.expiresAtMs <= nowMs) {
-          delete store.state.authCodes[loginKey];
-          store.save();
-          sendJson(res, 410, { error: 'Codice scaduto. Richiedine uno nuovo.' });
-          return;
-        }
-        if (Number(entry.attempts || 0) >= otpMaxAttempts) {
-          delete store.state.authCodes[loginKey];
-          store.save();
-          sendJson(res, 429, { error: 'Troppi tentativi errati. Richiedi un nuovo codice.' });
-          return;
-        }
-
-        const matches = verifyOtpHash(code, entry.salt, entry.codeHash);
-        if (!matches) {
-          entry.attempts = Number(entry.attempts || 0) + 1;
-          if (entry.attempts >= otpMaxAttempts) {
-            delete store.state.authCodes[loginKey];
-            store.save();
-            sendJson(res, 429, { error: 'Troppi tentativi errati. Richiedi un nuovo codice.' });
-            return;
-          }
-          store.save();
-          sendJson(res, 401, { error: 'Codice non corretto.' });
-          return;
-        }
-
-        // Consuma subito il codice monouso
-        delete store.state.authCodes[loginKey];
-
+        const familyId = generateId('fam');
         const deviceId = sanitizeString(body.deviceId, generateId('dev'), 64);
         const deviceName = sanitizeString(body.deviceName, 'Dispositivo Android', 60);
+        const platform = sanitizeString(body.platform, 'android', 32);
+        const appVersion = sanitizeString(body.appVersion, '', 32);
+        const permissions = sanitizePermissions(body.permissions);
+
+        const familyCode = generateFamilyCode();
+        const normalizedCode = normalizeFamilyCode(familyCode);
+        const familyCodeSalt = generateSalt();
+        const familyCodeHash = hashFamilyCode(normalizedCode, familyCodeSalt);
         const rawToken = generateToken();
-        const existing = store.findFamilyByEmail(email);
 
-        let familyId;
-        let family;
-        if (existing) {
-          familyId = existing.familyId;
-          family = existing.family;
-          family.devices = family.devices || {};
-          family.devices[deviceId] = {
-            deviceId,
-            deviceName,
-            tokenHash: hashToken(rawToken),
-            createdAtMs: family.devices[deviceId]?.createdAtMs || nowMs,
-            lastSeenAtMs: nowMs,
-            appVersion: sanitizeString(body.appVersion, '', 32),
-            permissions: sanitizePermissions(body.permissions),
-          };
-        } else {
-          familyId = generateId('fam');
-          const baseConfig = createDefaultConfig(nowMs, deviceId);
-          const config = body.config
-            ? validateAndNormalizeConfig(body.config, baseConfig, nowMs, deviceId) || baseConfig
-            : baseConfig;
-          config.updatedAtMs = clampUpdatedAtMs(config.updatedAtMs, nowMs);
-          config.updatedByDeviceId = deviceId;
+        const baseConfig = createDefaultConfig(nowMs, deviceId);
+        const config = body.config
+          ? validateAndNormalizeConfig(body.config, baseConfig, nowMs, deviceId) || baseConfig
+          : baseConfig;
+        config.updatedAtMs = clampUpdatedAtMs(config.updatedAtMs, nowMs);
+        config.updatedByDeviceId = deviceId;
 
-          family = {
-            familyId,
-            email,
-            createdAtMs: nowMs,
-            config,
-            configVersion: 1,
-            updatedAtMs: config.updatedAtMs,
-            updatedByDeviceId: deviceId,
-            devices: {
-              [deviceId]: {
-                deviceId,
-                deviceName,
-                tokenHash: hashToken(rawToken),
-                createdAtMs: nowMs,
-                lastSeenAtMs: nowMs,
-                appVersion: sanitizeString(body.appVersion, '', 32),
-                permissions: sanitizePermissions(body.permissions),
-              },
-            },
-            pairingCodes: {},
-            seenEventIds: {},
-            usageByDay: {},
-          };
-          store.state.families[familyId] = family;
-        }
-
-        store.save();
-        const totals = computeDayTotals(family, todayKey);
-        sendJson(res, 200, {
+        const family = {
           familyId,
-          email: family.email,
+          familyCodeSalt,
+          familyCodeHash,
+          familyCodeUpdatedAtMs: nowMs,
+          createdAtMs: nowMs,
+          config,
+          configVersion: 1,
+          updatedAtMs: config.updatedAtMs,
+          updatedByDeviceId: deviceId,
+          devices: {
+            [deviceId]: {
+              deviceId,
+              deviceName,
+              platform,
+              tokenHash: hashToken(rawToken),
+              createdAtMs: nowMs,
+              lastSeenAtMs: nowMs,
+              appVersion,
+              permissions,
+            },
+          },
+          pairingCodes: {},
+          seenEventIds: {},
+          usageByDay: {},
+        };
+        store.state.families[familyId] = family;
+        store.save();
+
+        const totals = computeDayTotals(family, todayKey);
+        sendJson(res, 201, {
+          familyId,
+          familyCode,
           deviceId,
           deviceToken: rawToken,
           config: family.config,
@@ -648,154 +537,164 @@ export function createAppServer({
         return;
       }
 
-      // POST /api/auth/pin-reset/request-code (scopo distinto 'pin-reset', auth richiesta)
-      if (method === 'POST' && pathname === '/api/auth/pin-reset/request-code') {
-        const auth = requireAuth(req, res);
-        if (!auth) return;
-        const email = normalizeEmail(auth.family.email);
-        if (!email) {
-          sendJson(res, 400, { error: 'Nessuna email collegata a questa famiglia.' });
-          return;
-        }
-
+      // POST /api/families/join — collega dispositivo a una famiglia esistente tramite codice famiglia
+      if (method === 'POST' && pathname === '/api/families/join') {
         const clientKey = getClientKey(req);
-        const ipRl = authIpLimiter.check(clientKey, nowMs);
+        const ipRl = joinIpLimiter.check(clientKey, nowMs);
         if (!ipRl.allowed) {
           sendJson(
             res,
             429,
-            { error: 'Troppe richieste da questa rete. Riprova più tardi.' },
-            { 'Retry-After': String(ipRl.retryAfterSeconds) }
-          );
-          return;
-        }
-        const emailRl = authEmailLimiter.check(`pin-reset:${email}`, nowMs);
-        if (!emailRl.allowed) {
-          sendJson(
-            res,
-            429,
-            { error: 'Troppi codici richiesti. Riprova tra qualche minuto.' },
-            { 'Retry-After': String(emailRl.retryAfterSeconds) }
-          );
-          return;
-        }
-        if (!mailTransport || !mailTransport.isConfigured()) {
-          console.error('[pin-reset] SMTP non configurato: impossibile inviare codice reset PIN.');
-          sendJson(res, 503, { error: 'Invio email temporaneamente non disponibile. Riprova più tardi.' });
-          return;
-        }
-
-        const resetKey = `pin-reset:${email}`;
-        const code = generatePairingCode();
-        const salt = generateSalt();
-        store.state.authCodes = store.state.authCodes || {};
-        store.state.authCodes[resetKey] = {
-          purpose: 'pin-reset',
-          salt,
-          codeHash: hashOtp(code, salt),
-          createdAtMs: nowMs,
-          expiresAtMs: nowMs + otpTtlMs,
-          attempts: 0,
-          used: false,
-        };
-        store.save();
-
-        try {
-          await mailTransport.sendOtpEmail({
-            to: email,
-            code,
-            ttlMinutes: Math.max(1, Math.round(otpTtlMs / 60_000)),
-            purpose: 'pin-reset',
-          });
-        } catch (err) {
-          delete store.state.authCodes[resetKey];
-          store.save();
-          console.error(formatSmtpErrorForLog("[pin-reset] Errore durante l'invio SMTP del codice reset PIN", err, [email, code]));
-          sendJson(res, 503, { error: 'Invio email temporaneamente non disponibile. Riprova più tardi.' });
-          return;
-        }
-
-        sendJson(res, 200, {
-          ok: true,
-          message: 'Se l\'account è configurato, abbiamo inviato un codice per il cambio PIN via email.',
-          ttlSeconds: Math.round(otpTtlMs / 1000),
-        });
-        return;
-      }
-
-      // POST /api/auth/pin-reset/verify-code (autorizza solo cambio PIN locale, non crea dispositivi/token)
-      if (method === 'POST' && pathname === '/api/auth/pin-reset/verify-code') {
-        const auth = requireAuth(req, res);
-        if (!auth) return;
-        const email = normalizeEmail(auth.family.email);
-        if (!email) {
-          sendJson(res, 400, { error: 'Nessuna email collegata a questa famiglia.' });
-          return;
-        }
-
-        const clientKey = getClientKey(req);
-        const ipRl = verifyIpLimiter.check(clientKey, nowMs);
-        if (!ipRl.allowed) {
-          sendJson(
-            res,
-            429,
-            { error: 'Troppi tentativi. Riprova più tardi.' },
+            { error: 'Troppi tentativi da questa rete. Riprova più tardi.' },
             { 'Retry-After': String(ipRl.retryAfterSeconds) }
           );
           return;
         }
 
         const body = await readJsonBody(req);
-        const code = typeof body.code === 'string' ? body.code.replace(/\D/g, '') : '';
-        if (code.length !== 6) {
-          sendJson(res, 400, { error: 'Il codice deve avere 6 cifre.' });
+        const rawCode = typeof body.familyCode === 'string' ? body.familyCode : '';
+        const normalized = normalizeFamilyCode(rawCode);
+        const codeRlKey = hashToken(normalized || rawCode.trim().toUpperCase());
+        const codeRl = joinCodeLimiter.check(codeRlKey, nowMs);
+        if (!codeRl.allowed) {
+          sendJson(
+            res,
+            429,
+            { error: 'Troppi tentativi per questo codice. Riprova più tardi.' },
+            { 'Retry-After': String(codeRl.retryAfterSeconds) }
+          );
           return;
         }
 
-        const resetKey = `pin-reset:${email}`;
-        store.state.authCodes = store.state.authCodes || {};
-        const entry = store.state.authCodes[resetKey];
-        if (!entry || entry.used || entry.purpose !== 'pin-reset') {
-          sendJson(res, 401, { error: 'Codice non valido o già utilizzato.' });
-          return;
-        }
-        if (entry.expiresAtMs <= nowMs) {
-          delete store.state.authCodes[resetKey];
-          store.save();
-          sendJson(res, 410, { error: 'Codice scaduto. Richiedine uno nuovo.' });
-          return;
-        }
-        if (Number(entry.attempts || 0) >= otpMaxAttempts) {
-          delete store.state.authCodes[resetKey];
-          store.save();
-          sendJson(res, 429, { error: 'Troppi tentativi errati. Richiedi un nuovo codice.' });
+        const matched = store.findFamilyByCode(rawCode);
+        if (!matched) {
+          sendJson(res, 401, { error: 'Codice famiglia non valido.' });
           return;
         }
 
-        const matches = verifyOtpHash(code, entry.salt, entry.codeHash);
-        if (!matches) {
-          entry.attempts = Number(entry.attempts || 0) + 1;
-          if (entry.attempts >= otpMaxAttempts) {
-            delete store.state.authCodes[resetKey];
-            store.save();
-            sendJson(res, 429, { error: 'Troppi tentativi errati. Richiedi un nuovo codice.' });
-            return;
-          }
-          store.save();
-          sendJson(res, 401, { error: 'Codice non corretto.' });
-          return;
-        }
+        const { familyId, family } = matched;
+        const deviceId = sanitizeString(body.deviceId, generateId('dev'), 64);
+        const deviceName = sanitizeString(body.deviceName, 'Dispositivo Android', 60);
+        const platform = sanitizeString(body.platform, 'android', 32);
+        const appVersion = sanitizeString(body.appVersion, '', 32);
+        const permissions = sanitizePermissions(body.permissions);
+        const rawToken = generateToken();
 
-        delete store.state.authCodes[resetKey];
+        family.devices = family.devices || {};
+        family.devices[deviceId] = {
+          deviceId,
+          deviceName,
+          platform,
+          tokenHash: hashToken(rawToken),
+          createdAtMs: family.devices[deviceId]?.createdAtMs || nowMs,
+          lastSeenAtMs: nowMs,
+          appVersion,
+          permissions,
+        };
         store.save();
-        sendJson(res, 200, { ok: true, authorized: true });
+
+        const totals = computeDayTotals(family, todayKey);
+        sendJson(res, 200, {
+          familyId,
+          deviceId,
+          deviceToken: rawToken,
+          config: family.config,
+          configVersion: family.configVersion,
+          updatedAtMs: family.updatedAtMs,
+          updatedByDeviceId: family.updatedByDeviceId,
+          today: todayKey,
+          serverTimeMs: nowMs,
+          totals,
+        });
         return;
       }
 
-      // POST /api/families — chiuso permanentemente: niente creazione anonima (ALLOW_NEW_FAMILIES non lo riapre)
+      // POST /api/families/regenerate-code — autenticato, invalida il vecchio codice ma mantiene i token
+      if (method === 'POST' && pathname === '/api/families/regenerate-code') {
+        const auth = requireAuth(req, res);
+        if (!auth) return;
+
+        const rl = regenLimiter.check(auth.familyId, nowMs);
+        if (!rl.allowed) {
+          sendJson(
+            res,
+            429,
+            { error: 'Troppe rigenerazioni ravvicinate. Riprova più tardi.' },
+            { 'Retry-After': String(rl.retryAfterSeconds) }
+          );
+          return;
+        }
+
+        const newCode = generateFamilyCode();
+        const normalized = normalizeFamilyCode(newCode);
+        const salt = generateSalt();
+        auth.family.familyCodeSalt = salt;
+        auth.family.familyCodeHash = hashFamilyCode(normalized, salt);
+        auth.family.familyCodeUpdatedAtMs = nowMs;
+        store.save();
+
+        sendJson(res, 200, {
+          ok: true,
+          familyId: auth.familyId,
+          familyCode: newCode,
+          updatedAtMs: nowMs,
+        });
+        return;
+      }
+
+      // POST /api/families/verify-code — verifica codice famiglia senza collegare dispositivi (recupero PIN locale)
+      if (method === 'POST' && pathname === '/api/families/verify-code') {
+        const clientKey = getClientKey(req);
+        const ipRl = verifyCodeIpLimiter.check(clientKey, nowMs);
+        if (!ipRl.allowed) {
+          sendJson(
+            res,
+            429,
+            { ok: false, error: 'Troppi tentativi. Riprova più tardi.' },
+            { 'Retry-After': String(ipRl.retryAfterSeconds) }
+          );
+          return;
+        }
+
+        const body = await readJsonBody(req);
+        const rawCode = typeof body.familyCode === 'string' ? body.familyCode : '';
+        const normalized = normalizeFamilyCode(rawCode);
+        const codeRlKey = hashToken(normalized || rawCode.trim().toUpperCase());
+        const codeRl = verifyCodeTargetLimiter.check(codeRlKey, nowMs);
+        if (!codeRl.allowed) {
+          sendJson(
+            res,
+            429,
+            { ok: false, error: 'Troppi tentativi. Riprova più tardi.' },
+            { 'Retry-After': String(codeRl.retryAfterSeconds) }
+          );
+          return;
+        }
+
+        const hasAuthHeader = typeof req.headers.authorization === 'string' && req.headers.authorization.trim().length > 0;
+        let isValid = false;
+        if (hasAuthHeader) {
+          const auth = requireAuth(req, res);
+          if (!auth) return;
+          if (normalized && auth.family.familyCodeSalt && auth.family.familyCodeHash) {
+            isValid = verifyFamilyCodeHash(normalized, auth.family.familyCodeSalt, auth.family.familyCodeHash);
+          }
+        } else {
+          isValid = Boolean(store.findFamilyByCode(rawCode));
+        }
+
+        if (!isValid) {
+          sendJson(res, 401, { ok: false, error: 'Codice famiglia non valido.' });
+          return;
+        }
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      // POST /api/families — chiuso permanentemente: usa /api/families/create
       if (method === 'POST' && pathname === '/api/families') {
         sendJson(res, 403, {
-          error: 'Creazione anonima disabilitata. Usa l\'accesso email con codice.',
+          error: 'Endpoint disabilitato. Usa POST /api/families/create.',
         });
         return;
       }

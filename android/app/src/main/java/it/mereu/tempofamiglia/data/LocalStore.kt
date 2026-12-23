@@ -48,7 +48,7 @@ data class StoreSnapshot(
     val deviceName: String,
     val serverUrl: String,
     val familyId: String,
-    val accountEmail: String = "",
+    val hasFamilyCode: Boolean = false,
     val isPaired: Boolean,
     val isFirstRunCompleted: Boolean,
     val syncStatus: SyncStatus,
@@ -87,8 +87,8 @@ class LocalStore(context: Context) {
         val storedUrl = prefs.getString(KEY_SERVER_URL, "") ?: ""
         val serverUrl = storedUrl.ifBlank { ServerDefaults.DEFAULT_SERVER_URL }
         val familyId = prefs.getString(KEY_FAMILY_ID, "") ?: ""
-        val accountEmail = prefs.getString(KEY_ACCOUNT_EMAIL, "") ?: ""
         val token = readAndMigrateToken()
+        val hasFamilyCode = readAndMigrateFamilyCode().isNotBlank()
 
         _state = MutableStateFlow(
             StoreSnapshot(
@@ -103,7 +103,7 @@ class LocalStore(context: Context) {
                 deviceName = deviceName,
                 serverUrl = serverUrl,
                 familyId = familyId,
-                accountEmail = accountEmail,
+                hasFamilyCode = hasFamilyCode,
                 isPaired = serverUrl.isNotBlank() && token.isNotBlank(),
                 isFirstRunCompleted = prefs.getBoolean(KEY_FIRST_RUN_DONE, false),
                 syncStatus = SyncStatus(
@@ -146,6 +146,34 @@ class LocalStore(context: Context) {
 
     fun getDeviceToken(): String = synchronized(lock) {
         readAndMigrateToken()
+    }
+
+    private fun readAndMigrateFamilyCode(): String {
+        val raw = prefs.getString(KEY_FAMILY_CODE, "") ?: ""
+        val (plain, needsMigration) = TokenCrypto.decrypt(raw)
+        if (needsMigration && plain.isNotBlank()) {
+            val encrypted = TokenCrypto.encrypt(plain)
+            if (encrypted.isNotBlank()) {
+                prefs.edit().putString(KEY_FAMILY_CODE, encrypted).apply()
+            }
+        }
+        return plain
+    }
+
+    fun getFamilyCode(): String = synchronized(lock) {
+        readAndMigrateFamilyCode()
+    }
+
+    fun saveFamilyCode(code: String) {
+        synchronized(lock) {
+            val encrypted = if (code.isNotBlank()) TokenCrypto.encrypt(code) else ""
+            if (encrypted.isNotBlank()) {
+                prefs.edit().putString(KEY_FAMILY_CODE, encrypted).apply()
+            } else {
+                prefs.edit().remove(KEY_FAMILY_CODE).apply()
+            }
+            _state.value = _state.value.copy(hasFamilyCode = encrypted.isNotBlank())
+        }
     }
 
     fun hasPin(): Boolean = !prefs.getString(KEY_PIN_HASH, null).isNullOrBlank()
@@ -223,25 +251,29 @@ class LocalStore(context: Context) {
         familyId: String,
         deviceId: String,
         deviceToken: String,
-        accountEmail: String = ""
+        familyCode: String = ""
     ) {
         val cleanedUrl = serverUrl.trim().trimEnd('/').ifBlank { ServerDefaults.DEFAULT_SERVER_URL }
-        val cleanEmail = accountEmail.trim().lowercase()
         synchronized(lock) {
             val encryptedToken = TokenCrypto.encrypt(deviceToken)
-            prefs.edit()
+            val encryptedCode = if (familyCode.isNotBlank()) TokenCrypto.encrypt(familyCode) else ""
+            val editor = prefs.edit()
                 .putString(KEY_SERVER_URL, cleanedUrl)
                 .putString(KEY_FAMILY_ID, familyId)
                 .putString(KEY_DEVICE_ID, deviceId)
                 .putString(KEY_DEVICE_TOKEN, encryptedToken)
-                .putString(KEY_ACCOUNT_EMAIL, cleanEmail)
-                .apply()
+                .remove(KEY_ACCOUNT_EMAIL)
+            if (encryptedCode.isNotBlank()) {
+                editor.putString(KEY_FAMILY_CODE, encryptedCode)
+            }
+            editor.apply()
             val cur = _state.value
+            val hasCode = encryptedCode.isNotBlank() || readAndMigrateFamilyCode().isNotBlank()
             _state.value = cur.copy(
                 serverUrl = cleanedUrl,
                 familyId = familyId,
                 deviceId = deviceId,
-                accountEmail = cleanEmail,
+                hasFamilyCode = hasCode,
                 isPaired = cleanedUrl.isNotBlank() && encryptedToken.isNotBlank(),
                 syncStatus = cur.syncStatus.copy(configured = true, lastError = null)
             )
@@ -253,12 +285,13 @@ class LocalStore(context: Context) {
             prefs.edit()
                 .remove(KEY_FAMILY_ID)
                 .remove(KEY_DEVICE_TOKEN)
+                .remove(KEY_FAMILY_CODE)
                 .remove(KEY_ACCOUNT_EMAIL)
                 .putLong(KEY_LAST_SYNC_MS, 0L)
                 .apply()
             _state.value = _state.value.copy(
                 familyId = "",
-                accountEmail = "",
+                hasFamilyCode = false,
                 isPaired = false,
                 devices = emptyList(),
                 syncStatus = SyncStatus(configured = false)
@@ -515,6 +548,7 @@ class LocalStore(context: Context) {
         private const val KEY_DEVICE_NAME = "device_name"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_FAMILY_ID = "family_id"
+        private const val KEY_FAMILY_CODE = "family_code"
         private const val KEY_ACCOUNT_EMAIL = "account_email"
         private const val KEY_DEVICE_TOKEN = "device_token"
         private const val KEY_PIN_HASH = "pin_hash"

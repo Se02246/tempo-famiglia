@@ -498,16 +498,16 @@ fun TodayScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Account e sincronizzazione", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Famiglia e sincronizzazione", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     val subtitle = if (!snapshot.isPaired) {
-                        "Modalità locale. Tocca per collegare l'email."
+                        "Modalità locale. Tocca per creare o collegare una famiglia."
                     } else {
-                        snapshot.accountEmail.ifBlank { "Sincronizzato" }
+                        "Famiglia sincronizzata"
                     }
                     Text(subtitle, fontSize = 12.sp, color = TempoColors.TextSecondary)
                 }
                 StatusPill(
-                    if (snapshot.isPaired) "Apri" else "Accedi",
+                    if (snapshot.isPaired) "Apri" else "Collega",
                     TempoColors.Primary,
                     TempoColors.PrimaryContainer
                 )

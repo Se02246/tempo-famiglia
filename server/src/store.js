@@ -12,6 +12,49 @@ export function hashToken(token) {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
+export const FAMILY_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const FAMILY_CODE_BODY_LEN = 12;
+
+export function generateFamilyCode() {
+  let body = '';
+  for (let i = 0; i < FAMILY_CODE_BODY_LEN; i += 1) {
+    body += FAMILY_CODE_ALPHABET[crypto.randomInt(0, FAMILY_CODE_ALPHABET.length)];
+  }
+  return `TF-${body.slice(0, 4)}-${body.slice(4, 8)}-${body.slice(8, 12)}`;
+}
+
+export function normalizeFamilyCode(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toUpperCase().replace(/[\s-]+/g, '');
+  let body;
+  if (cleaned.length === FAMILY_CODE_BODY_LEN + 2 && cleaned.startsWith('TF')) {
+    body = cleaned.slice(2);
+  } else if (cleaned.length === FAMILY_CODE_BODY_LEN) {
+    body = cleaned;
+  } else {
+    return null;
+  }
+  for (let i = 0; i < body.length; i += 1) {
+    if (!FAMILY_CODE_ALPHABET.includes(body[i])) return null;
+  }
+  return `TF${body}`;
+}
+
+export function hashFamilyCode(normalizedCode, salt) {
+  return crypto
+    .createHmac('sha256', String(salt))
+    .update(String(normalizedCode), 'utf8')
+    .digest('hex');
+}
+
+export function verifyFamilyCodeHash(normalizedCode, salt, expectedHash) {
+  if (typeof normalizedCode !== 'string' || typeof salt !== 'string' || typeof expectedHash !== 'string') {
+    return false;
+  }
+  const actual = hashFamilyCode(normalizedCode, salt);
+  return verifyTokenHash(actual, expectedHash);
+}
+
 export function normalizeEmail(raw) {
   if (typeof raw !== 'string') return null;
   if (/[\r\n]/.test(raw)) return null;
@@ -218,6 +261,19 @@ export class JsonStore {
       }
     }
     return null;
+  }
+
+  findFamilyByCode(rawCode) {
+    const normalized = normalizeFamilyCode(rawCode);
+    if (!normalized) return null;
+    let found = null;
+    for (const [familyId, family] of Object.entries(this.state.families)) {
+      if (!family || !family.familyCodeSalt || !family.familyCodeHash) continue;
+      if (verifyFamilyCodeHash(normalized, family.familyCodeSalt, family.familyCodeHash)) {
+        found = { familyId, family };
+      }
+    }
+    return found;
   }
 
   findFamilyAndDeviceByToken(rawToken) {

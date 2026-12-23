@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -575,19 +576,15 @@ fun PinVerifyDialog(
 @Composable
 fun ForgotPinDialog(
     isPaired: Boolean,
-    accountEmail: String,
-    onRequestCode: suspend () -> ApiResult<Int>,
-    onVerifyAndSetPin: suspend (code: String, newPin: String) -> ApiResult<Unit>,
+    onVerifyAndSetPin: suspend (familyCode: String, newPin: String) -> ApiResult<Unit>,
     onSuccess: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var codeSent by remember { mutableStateOf(false) }
-    var code by remember { mutableStateOf("") }
+    var familyCode by remember { mutableStateOf("") }
     var newPin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var info by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -599,30 +596,27 @@ fun ForgotPinDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (!isPaired || accountEmail.isBlank()) {
+                if (!isPaired) {
                     Text(
-                        "Il recupero del PIN tramite email è disponibile solo se hai collegato un account famiglia in Dispositivi. In modalità locale non esiste un bypass del PIN.",
+                        "Il recupero del PIN è disponibile solo se hai collegato una famiglia con codice famiglia in Dispositivi. In modalità locale non esiste un bypass del PIN.",
                         fontSize = 13.sp,
                         color = TempoColors.TextSecondary
                     )
-                } else if (!codeSent) {
-                    Text(
-                        "Invieremo un codice temporaneo di 6 cifre all'email dell'account ($accountEmail) valido 10 minuti. Serve solo a impostare un nuovo PIN su questo dispositivo.",
-                        fontSize = 13.sp,
-                        color = TempoColors.TextSecondary
-                    )
-                    if (error != null) {
-                        Text(error!!, color = TempoColors.Danger, fontSize = 12.sp)
-                    }
                 } else {
-                    if (info != null) {
-                        Text(info!!, color = TempoColors.Success, fontSize = 12.sp)
-                    }
+                    Text(
+                        "Inserisci il codice famiglia per verificare la proprietà e impostare un nuovo PIN locale su questo dispositivo.",
+                        fontSize = 13.sp,
+                        color = TempoColors.TextSecondary
+                    )
                     OutlinedTextField(
-                        value = code,
-                        onValueChange = { code = AuthValidation.sanitizeOtpInput(it); error = null },
-                        label = { Text("Codice ricevuto via email (6 cifre)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        value = familyCode,
+                        onValueChange = { familyCode = it; error = null },
+                        label = { Text("Codice famiglia") },
+                        placeholder = { Text("TF-XXXX-XXXX-XXXX") },
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Characters,
+                            autoCorrect = false
+                        ),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -651,44 +645,26 @@ fun ForgotPinDialog(
             }
         },
         confirmButton = {
-            if (!isPaired || accountEmail.isBlank()) {
+            if (!isPaired) {
                 Button(
                     onClick = onDismiss,
                     colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
                 ) { Text("Ho capito") }
-            } else if (!codeSent) {
-                Button(
-                    onClick = {
-                        busy = true
-                        error = null
-                        scope.launch {
-                            when (val r = onRequestCode()) {
-                                is ApiResult.Ok -> {
-                                    codeSent = true
-                                    info = "Codice inviato a $accountEmail (scade tra ${r.data / 60} min)."
-                                }
-                                is ApiResult.Err -> {
-                                    error = AuthValidation.mapAuthErrorMessage(r.code, r.message)
-                                }
-                            }
-                            busy = false
-                        }
-                    },
-                    enabled = !busy,
-                    colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
-                ) { Text(if (busy) "Invio…" else "Invia codice") }
             } else {
                 Button(
                     onClick = {
                         error = null
                         when {
-                            !AuthValidation.isValidOtpCode(code) -> error = "Inserisci il codice a 6 cifre."
-                            !PinCrypto.isValidPinFormat(newPin) -> error = "Il nuovo PIN deve avere 4–6 cifre."
-                            newPin != confirmPin -> error = "I due nuovi PIN non coincidono."
+                            !AuthValidation.isValidFamilyCode(familyCode) ->
+                                error = "Inserisci un codice famiglia valido (es. TF-XXXX-XXXX-XXXX)."
+                            !PinCrypto.isValidPinFormat(newPin) ->
+                                error = "Il nuovo PIN deve avere 4–6 cifre."
+                            newPin != confirmPin ->
+                                error = "I due nuovi PIN non coincidono."
                             else -> {
                                 busy = true
                                 scope.launch {
-                                    when (val r = onVerifyAndSetPin(code, newPin)) {
+                                    when (val r = onVerifyAndSetPin(familyCode, newPin)) {
                                         is ApiResult.Ok -> {
                                             onSuccess()
                                             onDismiss()

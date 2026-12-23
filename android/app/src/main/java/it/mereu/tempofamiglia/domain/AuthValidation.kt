@@ -1,36 +1,44 @@
 package it.mereu.tempofamiglia.domain
 
 /**
- * Validazione pura per l'accesso email + codice OTP (senza password).
+ * Validazione, normalizzazione, formattazione e mascheramento del codice famiglia (TF-XXXX-XXXX-XXXX).
  */
 object AuthValidation {
 
-    private val EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$")
+    const val FAMILY_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+    private const val FAMILY_CODE_BODY_LEN = 12
 
-    fun normalizeEmail(raw: String): String =
-        raw.trim().lowercase()
-
-    fun isValidEmail(raw: String): Boolean {
-        if (raw.contains('\r') || raw.contains('\n')) return false
-        val clean = normalizeEmail(raw)
-        return clean.isNotEmpty() && clean.length <= 254 && EMAIL_REGEX.matches(clean)
+    fun normalizeFamilyCode(raw: String): String? {
+        val cleaned = raw.trim().uppercase().replace(Regex("[\\s-]+"), "")
+        val body = when {
+            cleaned.length == FAMILY_CODE_BODY_LEN + 2 && cleaned.startsWith("TF") -> cleaned.substring(2)
+            cleaned.length == FAMILY_CODE_BODY_LEN -> cleaned
+            else -> return null
+        }
+        if (body.any { it !in FAMILY_CODE_ALPHABET }) return null
+        return "TF$body"
     }
 
-    fun sanitizeOtpInput(raw: String): String =
-        raw.filter { it.isDigit() }.take(6)
+    fun formatFamilyCode(raw: String): String? {
+        val normalized = normalizeFamilyCode(raw) ?: return null
+        val body = normalized.substring(2)
+        return "TF-${body.substring(0, 4)}-${body.substring(4, 8)}-${body.substring(8, 12)}"
+    }
 
-    fun isValidOtpCode(raw: String): Boolean {
-        val clean = raw.trim()
-        return clean.length == 6 && clean.all { it.isDigit() }
+    fun isValidFamilyCode(raw: String): Boolean =
+        normalizeFamilyCode(raw) != null
+
+    fun maskFamilyCode(raw: String): String {
+        if (raw.isBlank()) return ""
+        return "TF-••••-••••-••••"
     }
 
     fun mapAuthErrorMessage(httpCode: Int, serverMessage: String = ""): String = when (httpCode) {
-        400 -> serverMessage.ifBlank { "Controlla email e codice inseriti." }
-        401 -> "Codice non valido o già utilizzato."
-        403 -> "Accesso non consentito."
-        410 -> "Codice scaduto. Richiedine uno nuovo."
+        400 -> serverMessage.ifBlank { "Controlla il codice famiglia inserito." }
+        401 -> "Codice famiglia non valido."
+        403 -> "Operazione non consentita."
+        410 -> serverMessage.ifBlank { "Questo metodo di accesso non è più attivo. Usa il codice famiglia." }
         429 -> serverMessage.ifBlank { "Troppi tentativi. Attendi qualche minuto e riprova." }
-        503 -> "Servizio email temporaneamente non disponibile. Riprova più tardi."
         -1, 0 -> "Server non raggiungibile. Controlla la connessione internet."
         else -> serverMessage.ifBlank { "Errore di connessione (codice $httpCode)." }
     }

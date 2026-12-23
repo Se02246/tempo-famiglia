@@ -23,19 +23,13 @@ sealed class ApiResult<out T> {
 
 data class PairingResponse(
     val familyId: String,
-    val email: String,
+    val familyCode: String = "",
     val deviceId: String,
     val deviceToken: String,
     val config: FamilyConfig,
     val configVersion: Int,
     val today: String,
     val totals: RemoteTotals? = null
-)
-
-data class PairingCodeResponse(
-    val code: String,
-    val expiresAtMs: Long,
-    val ttlSeconds: Int
 )
 
 data class TodayResponse(
@@ -129,61 +123,6 @@ class SyncClient {
             is ApiResult.Err -> r
         }
 
-    fun requestEmailCode(baseUrl: String, email: String): ApiResult<Int> {
-        val body = JSONObject().apply {
-            put("email", email)
-        }
-        return when (val r = request(baseUrl, "POST", "/api/auth/request-code", body = body)) {
-            is ApiResult.Ok -> ApiResult.Ok(r.data.optInt("ttlSeconds", 600))
-            is ApiResult.Err -> r
-        }
-    }
-
-    fun verifyEmailCode(
-        baseUrl: String,
-        email: String,
-        code: String,
-        deviceId: String,
-        deviceName: String,
-        config: FamilyConfig,
-        permissions: PermissionSnapshot,
-        appVersion: String
-    ): ApiResult<PairingResponse> {
-        val body = JSONObject().apply {
-            put("email", email)
-            put("code", code)
-            put("deviceId", deviceId)
-            put("deviceName", deviceName)
-            put("appVersion", appVersion)
-            put("config", JsonCodec.configToJson(config))
-            put("permissions", JsonCodec.permissionsToJson(permissions))
-        }
-        return when (val r = request(baseUrl, "POST", "/api/auth/verify-code", body = body)) {
-            is ApiResult.Ok -> ApiResult.Ok(parsePairing(r.data))
-            is ApiResult.Err -> r
-        }
-    }
-
-    fun requestPinResetCode(baseUrl: String, token: String): ApiResult<Int> =
-        when (val r = request(baseUrl, "POST", "/api/auth/pin-reset/request-code", token = token, body = JSONObject())) {
-            is ApiResult.Ok -> ApiResult.Ok(r.data.optInt("ttlSeconds", 600))
-            is ApiResult.Err -> r
-        }
-
-    fun verifyPinResetCode(baseUrl: String, token: String, code: String): ApiResult<Boolean> {
-        val body = JSONObject().apply { put("code", code) }
-        return when (val r = request(baseUrl, "POST", "/api/auth/pin-reset/verify-code", token = token, body = body)) {
-            is ApiResult.Ok -> ApiResult.Ok(r.data.optBoolean("authorized", false))
-            is ApiResult.Err -> r
-        }
-    }
-
-    fun fetchStats(baseUrl: String, token: String, days: Int = 30): ApiResult<StatsReport> =
-        when (val r = request(baseUrl, "GET", "/api/stats?days=$days", token = token)) {
-            is ApiResult.Ok -> ApiResult.Ok(JsonCodec.statsReportFromJson(r.data))
-            is ApiResult.Err -> r
-        }
-
     fun createFamily(
         baseUrl: String,
         deviceId: String,
@@ -195,48 +134,62 @@ class SyncClient {
         val body = JSONObject().apply {
             put("deviceId", deviceId)
             put("deviceName", deviceName)
+            put("platform", "android")
             put("appVersion", appVersion)
             put("config", JsonCodec.configToJson(config))
             put("permissions", JsonCodec.permissionsToJson(permissions))
         }
-        return when (val r = request(baseUrl, "POST", "/api/families", body = body)) {
+        return when (val r = request(baseUrl, "POST", "/api/families/create", body = body)) {
             is ApiResult.Ok -> ApiResult.Ok(parsePairing(r.data))
             is ApiResult.Err -> r
         }
     }
 
-    fun generatePairingCode(baseUrl: String, token: String): ApiResult<PairingCodeResponse> =
-        when (val r = request(baseUrl, "POST", "/api/pairing/code", token = token, body = JSONObject())) {
-            is ApiResult.Ok -> ApiResult.Ok(
-                PairingCodeResponse(
-                    code = r.data.optString("code", ""),
-                    expiresAtMs = r.data.optLong("expiresAtMs", 0L),
-                    ttlSeconds = r.data.optInt("ttlSeconds", 600)
-                )
-            )
-            is ApiResult.Err -> r
-        }
-
-    fun redeemPairingCode(
+    fun joinFamily(
         baseUrl: String,
-        code: String,
+        familyCode: String,
         deviceId: String,
         deviceName: String,
         permissions: PermissionSnapshot,
         appVersion: String
     ): ApiResult<PairingResponse> {
         val body = JSONObject().apply {
-            put("code", code)
+            put("familyCode", familyCode)
             put("deviceId", deviceId)
             put("deviceName", deviceName)
+            put("platform", "android")
             put("appVersion", appVersion)
             put("permissions", JsonCodec.permissionsToJson(permissions))
         }
-        return when (val r = request(baseUrl, "POST", "/api/pairing/redeem", body = body)) {
+        return when (val r = request(baseUrl, "POST", "/api/families/join", body = body)) {
             is ApiResult.Ok -> ApiResult.Ok(parsePairing(r.data))
             is ApiResult.Err -> r
         }
     }
+
+    fun regenerateFamilyCode(baseUrl: String, token: String): ApiResult<String> =
+        when (val r = request(baseUrl, "POST", "/api/families/regenerate-code", token = token, body = JSONObject())) {
+            is ApiResult.Ok -> {
+                val code = r.data.optString("familyCode", "")
+                if (code.isBlank()) ApiResult.Err(-2, "Codice famiglia non ricevuto.")
+                else ApiResult.Ok(code)
+            }
+            is ApiResult.Err -> r
+        }
+
+    fun verifyFamilyCode(baseUrl: String, token: String, familyCode: String): ApiResult<Boolean> {
+        val body = JSONObject().apply { put("familyCode", familyCode) }
+        return when (val r = request(baseUrl, "POST", "/api/families/verify-code", token = token, body = body)) {
+            is ApiResult.Ok -> ApiResult.Ok(r.data.optBoolean("ok", false))
+            is ApiResult.Err -> r
+        }
+    }
+
+    fun fetchStats(baseUrl: String, token: String, days: Int = 30): ApiResult<StatsReport> =
+        when (val r = request(baseUrl, "GET", "/api/stats?days=$days", token = token)) {
+            is ApiResult.Ok -> ApiResult.Ok(JsonCodec.statsReportFromJson(r.data))
+            is ApiResult.Err -> r
+        }
 
     fun fetchConfig(baseUrl: String, token: String): ApiResult<FamilyConfig> =
         when (val r = request(baseUrl, "GET", "/api/config", token = token)) {
@@ -371,7 +324,7 @@ class SyncClient {
 
     private fun parsePairing(obj: JSONObject): PairingResponse = PairingResponse(
         familyId = obj.optString("familyId", ""),
-        email = obj.optString("email", ""),
+        familyCode = obj.optString("familyCode", ""),
         deviceId = obj.optString("deviceId", ""),
         deviceToken = obj.optString("deviceToken", ""),
         config = JsonCodec.configFromJson(obj.optJSONObject("config") ?: JSONObject()),

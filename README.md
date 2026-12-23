@@ -1,16 +1,29 @@
-# Tempo Famiglia (v1.6)
+# Tempo Famiglia (v1.7)
 
 Controllo genitori con **categorie sincronizzate tra più dispositivi Android**, pensato per affiancare Google Family Link **solo nel profilo secondario della bambina** (tablet e telefoni dei genitori).
 
 > [!IMPORTANT]
-> **Stato di verifica dell'APK:** l'APK debug in [`dist/tempo-famiglia-v1.6-debug.apk`](dist/tempo-famiglia-v1.6-debug.apk) (`versionCode 7`, `versionName 1.6`) è **compilato, firmato e ispezionato staticamente**, ma **l'installazione reale (conferma Google Play Protect), l'invio SMTP reale, il deploy Coolify e l'esecuzione a runtime su dispositivo reale/emulatore restano NON verificati**.
+> **Stato di verifica dell'APK:** l'APK debug in [`dist/tempo-famiglia-v1.7-debug.apk`](dist/tempo-famiglia-v1.7-debug.apk) (`versionCode 8`, `versionName 1.7`) è **compilato, firmato e ispezionato staticamente**, ma **l'installazione reale (conferma Google Play Protect), il deploy Coolify e l'esecuzione a runtime su dispositivo reale/emulatore restano NON verificati**.
 
-## Novità v1.6: recupero PIN via email, widget home e statistiche approfondite
+## Novità v1.7: accesso solo con codice famiglia (niente email, niente SMTP)
 
-- **Cambio PIN e "PIN dimenticato?" via email:**
+- **Abbandonato l'accesso email/OTP:** il server **non** richiede più alcuna variabile `SMTP_*` né `MAIL_FROM*`. Gli endpoint email (`POST /api/auth/request-code`, `verify-code`, `pin-reset/*`) rispondono `410 Gone` con messaggio chiaro.
+- **Nuovi endpoint codice famiglia:**
+  - `POST /api/families/create` — crea una nuova famiglia distinta (con rate limit per IP), registra il dispositivo chiamante e restituisce **una sola volta** il `familyCode` nel formato `TF-XXXX-XXXX-XXXX` (alfabeto senza caratteri ambigui `0/O`, `1/I/L`, ~59,5 bit di entropia). Sul server viene conservato **solo** l'hash HMAC-SHA256 salato per famiglia.
+  - `POST /api/families/join` — collega un dispositivo alla famiglia (tollera minuscole, spazi e trattini); rate limit per IP (ultimo `X-Forwarded-For`) e per codice tentato, confronto timing-safe e risposta generica `401`.
+  - `POST /api/families/regenerate-code` — autenticato con Bearer token: genera un nuovo codice e invalida il precedente mantenendo attivi i dispositivi già collegati.
+  - `POST /api/families/verify-code` — verifica un codice senza collegare dispositivi (usato per il recupero del PIN locale), con rate limit stretto e risposta generica `{ ok: true | false }`.
+- **Onboarding e schermata Dispositivi aggiornati:**
+  - Onboarding senza campi email: dopo profilo e PIN genitore si sceglie **"Crea una nuova famiglia"** (mostra il codice generato in schermata dedicata con pulsante Copia e avviso di conservarlo) oppure **"Collega con codice famiglia"**, oltre alla scelta secondaria **"Usa senza account su questo dispositivo"**.
+  - Schermata **Dispositivi**: mostra lo stato collegamento e il codice famiglia salvato localmente in **storage cifrato Android Keystore** (mascherato `TF-••••-••••-••••`; **Mostra** e **Copia** dietro PIN), pulsante **Rigenera codice** (dietro PIN con conferma) ed **Esci da questo dispositivo**.
+  - Recupero **PIN dimenticato?**: verifica il codice famiglia tramite `verify-code` e permette di impostare un nuovo PIN locale. In modalità locale resta nessun bypass del PIN.
+
+## Novità introdotte in v1.6: widget home e statistiche approfondite
+
+- **Cambio PIN e "PIN dimenticato?" (in v1.7 via codice famiglia):**
   - Cambio PIN dietro PIN attuale (in *Controlli*, con lockout invariato).
-  - Recupero PIN dimenticato tramite codice temporaneo a 6 cifre inviato all'email dell'account famiglia (`POST /api/auth/pin-reset/request-code` e `verify-code`, scopo `pin-reset` **strettamente separato** da `login`: un codice login non vale per reset PIN e viceversa). Il reset non crea nuovi dispositivi né modifica i token esistenti.
-  - In modalità locale senza account non esiste alcun bypass del PIN: l'app spiega chiaramente che il recupero via email richiede un account collegato.
+  - Recupero PIN dimenticato tramite verifica del **codice famiglia** (`POST /api/families/verify-code`, senza creare nuovi dispositivi né alterare i token esistenti).
+  - In modalità locale senza famiglia collegata non esiste alcun bypass del PIN: l'app spiega chiaramente che il recupero richiede una famiglia collegata.
 - **Vista libera per la bambina (nessuna password all'apertura):** l'app **non** è bloccata da password in apertura, così la bambina può vedere liberamente i propri tempi rimanenti e regolarsi; tutte le modifiche restano dietro PIN genitore.
 - **Widget schermata iniziale (`TempoWidgetProvider`):**
   - Mostra nome bambino, stato (`Sincronizzato` / `Locale` / `Offline · ultimi dati noti`), eventuali limiti globale/dispositivo, fino a 4 categorie attive con tempo rimanente/usato e barra di progresso (ordinate per priorità: bloccate → meno tempo rimasto), eventuale conteggio `+N altre categorie` e ora ultimo aggiornamento.
@@ -21,14 +34,14 @@ Controllo genitori con **categorie sincronizzate tra più dispositivi Android**,
   - Endpoint server `GET /api/stats?days=7|30|90`; in modalità locale/offline l'app usa gli aggregati locali e lo dichiara esplicitamente in UI.
   - **Tutto toccabile in sola lettura:** card categoria → dettaglio categoria (`7g`/`30g`, grafico barre, app della categoria, ripartizione per dispositivo); card dispositivo → dettaglio dispositivo; sezione *Statistiche e storico* (`7g`/`30g` + lista giorni *Oggi*, *Ieri*, date) → dettaglio giorno; riga app → storico giornaliero e ripartizione per dispositivo dell'app.
 
-## Accesso email senza password e server preconfigurato (introdotti in v1.5)
+## Server preconfigurato e sincronizzazione (aggiornato in v1.7)
 
 - **Connessione automatica al server:** l'URL predefinito è centralizzato in una sola riga in [`ServerDefaults.kt`](android/app/src/main/java/it/mereu/tempofamiglia/data/ServerDefaults.kt) (`https://tempo.ordermaster.it`, da confermare con Sebastiano prima del deploy). L'onboarding non chiede più alcun link/URL.
-- **Accesso email + codice OTP a 6 cifre (niente password):**
-  - `POST /api/auth/request-code` e `POST /api/auth/verify-code` con codici salvati solo come **hash PBKDF2 salato** (scadenza 10 min, uso singolo, max 5 tentativi, rate limit per email e per trailing IP `X-Forwarded-For`, risposta generica anti-enumerazione).
-  - La **stessa email** su più dispositivi collega automaticamente la **stessa famiglia**, sincronizzando categorie, limiti, utilizzi e stato permessi. Email diverse creano famiglie isolate.
-  - `POST /api/families` (creazione anonima) è **chiuso permanentemente** (`403`, anche se `ALLOW_NEW_FAMILIES=1`).
-  - Schermata **Dispositivi**: mostra email account, pulsante **Esci da questo dispositivo** (revoca locale + server se raggiungibile), ri-accesso email+codice e sezione **Impostazioni avanzate (emergenza)** dietro PIN per modificare manualmente l'URL server solo se necessario.
+- **Solo codice famiglia (nessuna email, nessuna password, nessun SMTP):**
+  - `POST /api/families/create`, `POST /api/families/join`, `POST /api/families/regenerate-code` e `POST /api/families/verify-code` con codice `TF-XXXX-XXXX-XXXX` salvato solo come **hash HMAC-SHA256 salato** per famiglia.
+  - Gli endpoint email (`POST /api/auth/request-code`, `verify-code`, `pin-reset/*`) restituiscono `410 Gone`; `POST /api/families` (legacy) restituisce `403`.
+  - Le famiglie create in precedenza restano compatibili con i propri dispositivi/token esistenti.
+  - Schermata **Dispositivi**: stato collegamento, codice famiglia cifrato (mascherato con **Mostra/Copia** dietro PIN), **Rigenera codice** (dietro PIN con conferma), **Esci da questo dispositivo** e **Impostazioni avanzate (emergenza)** dietro PIN per modificare manualmente l'URL server solo se necessario.
   - Modalità locale (**"Usa senza account su questo dispositivo"**) sempre disponibile come scelta secondaria.
 - **Pronto per GitHub + Coolify:** vedi [`DEPLOY.md`](DEPLOY.md) e `.gitignore` aggiornato (niente APK, segreti `.env`, dati server o log committati).
 
@@ -98,7 +111,7 @@ Google Family Link offre limiti giornalieri **per dispositivo** e limiti per sin
 
 ```text
 parental-control-categorie/
-├── android/                  # Kotlin + Jetpack Compose Material 3 (minSdk 29, targetSdk 35, v1.6 / code 7)
+├── android/                  # Kotlin + Jetpack Compose Material 3 (minSdk 29, targetSdk 35, v1.7 / code 8)
 │   ├── app/src/main/java/it/mereu/tempofamiglia/
 │   │   ├── domain/           # Logica pura JVM: modelli, LimitEngine, ConfigMutations, PinCrypto, PinLockoutPolicy, OverlayStateMachine, UrlPolicy, UsageAccumulator, ForegroundEventResolver
 │   │   ├── data/             # JsonCodec, TokenCrypto (Keystore AES-GCM), LocalStore (atomico), SyncClient (HTTPS-only), AppRepository
@@ -110,7 +123,7 @@ parental-control-categorie/
 │   └── scripts/              # build-manual.sh e run-unit-tests.sh
 ├── server/                   # Server REST Node 24 (zero dipendenze esterne) + Dockerfile + test node --test
 └── dist/
-    └── tempo-famiglia-v1.6-debug.apk
+    └── tempo-famiglia-v1.7-debug.apk
 ```
 
 ---
@@ -124,9 +137,9 @@ parental-control-categorie/
 > - **NON** attivare Dati di utilizzo o Sovrapposizione per questa app nel profilo dei genitori.
 
 1. **Passa al profilo secondario** della bambina.
-2. Trasferisci `dist/tempo-famiglia-v1.6-debug.apk` in quel profilo e installalo.
+2. Trasferisci `dist/tempo-famiglia-v1.7-debug.apk` in quel profilo e installalo.
 3. Se **Google Family Link** chiede approvazione per origini sconosciute, autorizza temporaneamente dal telefono del genitore e richiudi l'opzione subito dopo l'installazione.
-4. Apri **Tempo Famiglia**, imposta nome bambina, nome dispositivo, **PIN genitore** e scegli modalità locale / nuova famiglia / abbinamento con codice a 6 cifre.
+4. Apri **Tempo Famiglia**, imposta nome bambina, nome dispositivo, **PIN genitore** e scegli **"Crea una nuova famiglia"**, **"Collega con codice famiglia"** oppure la modalità locale.
 
 ---
 
@@ -147,9 +160,9 @@ Su **Samsung Galaxy Tab S8 / One UI**, verifica in *Impostazioni → App → Tem
 
 ## Abbinamento dispositivi e deploy server (Coolify / Hetzner)
 
-Per la procedura passo-passo di deploy su Coolify da repository GitHub (Dockerfile in `server/`, volume persistente `/data`, variabili SMTP runtime-only, HTTPS e verifiche post-deploy) consulta [`DEPLOY.md`](DEPLOY.md).
+Per la procedura passo-passo di deploy su Coolify da repository GitHub (Dockerfile in `server/`, volume persistente `/data`, HTTPS e verifiche post-deploy — **SMTP non più necessario**) consulta [`DEPLOY.md`](DEPLOY.md).
 
-Una volta online il server, non serve generare codici di abbinamento: basta installare Tempo Famiglia nel profilo secondario di ciascun dispositivo e accedere con la **stessa email genitore** tramite codice OTP a 6 cifre.
+Una volta online il server, basta installare Tempo Famiglia nel profilo secondario del primo dispositivo, scegliere **Crea una nuova famiglia** e salvare il codice `TF-XXXX-XXXX-XXXX`, poi inserirlo sugli altri dispositivi con **Collega con codice famiglia**.
 
 Test locali server (Node 24):
 ```bash

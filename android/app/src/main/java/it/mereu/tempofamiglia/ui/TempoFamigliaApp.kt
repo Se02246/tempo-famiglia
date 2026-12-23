@@ -224,9 +224,7 @@ fun TempoFamigliaApp(
     if (showForgotPinDialog) {
         ForgotPinDialog(
             isPaired = snapshot.isPaired,
-            accountEmail = snapshot.accountEmail,
-            onRequestCode = { repo.requestPinResetCode() },
-            onVerifyAndSetPin = { code, newPin -> repo.verifyPinResetCodeAndSetNewPin(code, newPin) },
+            onVerifyAndSetPin = { familyCode, newPin -> repo.verifyFamilyCodeAndSetNewPin(familyCode, newPin) },
             onSuccess = {
                 parentUnlockedUntilMs = System.currentTimeMillis() + PARENT_SESSION_TIMEOUT_MS
             },
