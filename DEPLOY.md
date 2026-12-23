@@ -79,7 +79,7 @@ Metti poi davanti un reverse proxy HTTPS (es. Caddy, Nginx o Traefik) che inoltr
 2. Controlla `GET https://tempo.tuodominio.it/privacy` → deve restituire `200` (`text/html; charset=utf-8`) con la privacy policy pubblica.
 3. Verifica `POST https://tempo.tuodominio.it/api/families` → deve restituire `403`.
 4. Verifica `POST https://tempo.tuodominio.it/api/auth/request-code` → deve restituire `410`.
-5. Installa l'app **v1.8** **nel solo profilo secondario della bambina** sul primo dispositivo.
+5. Installa l'app **v1.9** **nel solo profilo secondario della bambina** sul primo dispositivo.
 6. In onboarding inserisci `https://tempo.tuodominio.it`, premi **Verifica server** (esito atteso: `Server raggiungibile (tempo-famiglia v...)`), poi scegli **Crea una nuova famiglia** e conserva il codice `TF-XXXX-XXXX-XXXX` mostrato.
 7. Sul secondo dispositivo inserisci lo **stesso** indirizzo server, verifica `/health`, scegli **Collega con codice famiglia** e verifica la condivisione di categorie e minuti.
 8. Fai un riavvio/redeploy del container e verifica che i dati in `/data/state.json` persistano intatti.
@@ -127,6 +127,9 @@ Le variabili d'ambiente hanno priorità su `android/local.properties`. Se i para
 
 ### 3. Genera l'App Bundle (`.aab`)
 
+> [!IMPORTANT]
+> Dalla **v1.9** il progetto usa **`compileSdk = 36` e `targetSdk = 36` (Android 16)**, come richiesto da Google Play Console. Assicurati di avere installato **Android SDK Platform 36 (`android-36`)** in Android Studio / SDK Manager. In `android/gradle.properties` è presente `android.suppressUnsupportedCompileSdk=36` per compilare con AGP 8.7.3 (opzionalmente si può aggiornare ad AGP 8.9.1+ e Gradle 8.11+).
+
 ```bash
 cd android
 gradle testDebugUnitTest bundleRelease
@@ -139,6 +142,6 @@ L'artifact firmato verrà generato in:
 
 1. Crea l'app con package `it.mereu.tempofamiglia`.
 2. Attiva **Play App Signing** (Google custodisce la chiave di distribuzione; la tua keystore resta la chiave di upload).
-3. Carica `app-release.aab` in *Test interni* / *Produzione* (dalla v1.8: `versionCode 9`, `versionName 1.8`).
+3. Carica `app-release.aab` in *Test interni* / *Produzione* (dalla v1.9: `versionCode 10`, `versionName 1.9`, **target API 36 / Android 16**).
 4. Nella scheda dello store e nella guida utente indica chiaramente che per la sincronizzazione multi-dispositivo serve un server personale Tempo Famiglia HTTPS.
 5. Come URL **Norme sulla privacy** in Google Play Console indica `https://<tuo-dominio>/privacy` (es. `https://tempo.tuodominio.it/privacy`), esposto direttamente dal server (`GET /privacy`, con contatto privacy `sebastianomereu02@gmail.com` configurato in [`server/src/privacy.js`](server/src/privacy.js)).

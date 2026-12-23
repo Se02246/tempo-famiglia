@@ -48,14 +48,14 @@ class MonitorForegroundService : Service() {
         super.onCreate()
         isRunning = true
         ensureChannel()
-        startForegroundSafe()
+        if (!startForegroundSafe()) return
         registerScreenReceiver()
         scheduleWatchdog(applicationContext, WATCHDOG_INTERVAL_MS)
         startLoops()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundSafe()
+        if (!startForegroundSafe()) return START_NOT_STICKY
         if (monitorJob?.isActive != true || syncJob?.isActive != true) {
             startLoops()
         }
@@ -81,9 +81,9 @@ class MonitorForegroundService : Service() {
         super.onDestroy()
     }
 
-    private fun startForegroundSafe() {
+    private fun startForegroundSafe(): Boolean {
         val notification = buildNotification()
-        runCatching {
+        return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
                     NOTIFICATION_ID,
@@ -93,6 +93,11 @@ class MonitorForegroundService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            true
+        }.getOrElse {
+            isRunning = false
+            stopSelf()
+            false
         }
     }
 

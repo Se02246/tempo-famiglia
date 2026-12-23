@@ -1,5 +1,6 @@
 package it.mereu.tempofamiglia.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
@@ -105,6 +106,10 @@ fun TempoFamigliaApp(
 
     val summary = remember(snapshot.config, snapshot.deltas, snapshot.remoteTotals, snapshot.todayDayKey) {
         repo.currentSummary(snapshot)
+    }
+
+    BackHandler(enabled = activeTab == MainTab.TODAY && statsDestination != null) {
+        statsDestination = null
     }
 
     Scaffold(

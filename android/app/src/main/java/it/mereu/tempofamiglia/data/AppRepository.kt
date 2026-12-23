@@ -525,7 +525,7 @@ class AppRepository private constructor(context: Context) {
     }
 
     companion object {
-        const val APP_VERSION = "1.8"
+        const val APP_VERSION = "1.9"
 
         private val KNOWN_APP_LABELS = mapOf(
             "com.epicgames.fortnite" to "Fortnite",

@@ -25,6 +25,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        )
 
         // Rete di sicurezza: salva eventuali crash non catturati e li mostra al prossimo avvio
         val crashPrefs = getSharedPreferences("tempo_famiglia_crash", MODE_PRIVATE)
@@ -82,11 +86,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startApp() {
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-        )
-
         val repo = AppRepository.get(applicationContext)
 
         // Avvio protetto del foreground service (nessun crash se l'utente non ha ancora dato permessi)

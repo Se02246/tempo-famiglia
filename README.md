@@ -1,9 +1,17 @@
-# Tempo Famiglia (v1.8)
+# Tempo Famiglia (v1.9)
 
 Controllo genitori con **categorie sincronizzate tra più dispositivi Android**, pensato per affiancare Google Family Link **solo nel profilo secondario della bambina** (tablet e telefoni dei genitori).
 
 > [!IMPORTANT]
-> **Stato di verifica dell'APK:** l'APK debug in [`dist/tempo-famiglia-v1.8-debug.apk`](dist/tempo-famiglia-v1.8-debug.apk) (`versionCode 9`, `versionName 1.8`) è **compilato, firmato e ispezionato staticamente**, ma **l'installazione reale (conferma Google Play Protect), il deploy Coolify e l'esecuzione a runtime su dispositivo reale/emulatore restano NON verificati**.
+> **Stato di verifica dell'APK:** l'APK debug in [`dist/tempo-famiglia-v1.9-debug.apk`](dist/tempo-famiglia-v1.9-debug.apk) (`versionCode 10`, `versionName 1.9`, `compileSdk`/`targetSdk 36` — Android 16) è **compilato, firmato e ispezionato staticamente**, ma **l'installazione reale (conferma Google Play Protect), il deploy Coolify e l'esecuzione a runtime su dispositivo reale/emulatore restano NON verificati**.
+
+## Novità v1.9: target API 36 (Android 16) per Google Play Console
+
+- **`compileSdk` e `targetSdk` aggiornati a 36 (Android 16):** richiesto da Google Play Console per l'upload dell'AAB (`versionCode 10`, `versionName 1.9`, `APP_VERSION = "1.9"`). In `android/gradle.properties` è impostato `android.suppressUnsupportedCompileSdk=36` per la compatibilità con AGP 8.7.3 (consigliabile AGP 8.9.1+ in Android Studio).
+- **Edge-to-edge (obbligatorio su API 36):** `enableEdgeToEdge(...)` spostato all'inizio di `MainActivity.onCreate()` e aggiunto `safeDrawingPadding()` alle schermate di onboarding (fuori da `Scaffold`) per evitare sovrapposizioni con status bar, cutout, navigation bar e tastiera.
+- **Predictive back (attivo di default su API 36):** aggiunto `BackHandler` in `TempoFamigliaApp` per gestire il tasto/gesto Indietro nelle schermate di dettaglio statistiche lasciando al sistema la navigazione predictive back-to-home sui tab principali.
+- **Foreground service (`specialUse`) hardened:** `MonitorForegroundService.startForegroundSafe()` restituisce `Boolean` e interrompe pulitamente il servizio (`stopSelf()` / `START_NOT_STICKY`) se la promozione in foreground fallisce, prevenendo `ForegroundServiceDidNotStartInTimeException`.
+- Overlay (`TYPE_APPLICATION_OVERLAY`), notifiche (`POST_NOTIFICATIONS` + `FLAG_IMMUTABLE`) e ridimensionamento schermi grandi erano già conformi ad Android 16.
 
 ## Novità v1.8: server personale inserito e verificato dall'utente (app pubblicabile)
 
@@ -136,7 +144,7 @@ Google Family Link offre limiti giornalieri **per dispositivo** e limiti per sin
 
 ```text
 parental-control-categorie/
-├── android/                  # Kotlin + Jetpack Compose Material 3 (minSdk 29, targetSdk 35, v1.8 / code 9)
+├── android/                  # Kotlin + Jetpack Compose Material 3 (minSdk 29, targetSdk 36, v1.9 / code 10)
 │   ├── app/src/main/java/it/mereu/tempofamiglia/
 │   │   ├── domain/           # Logica pura JVM: modelli, LimitEngine, ConfigMutations, PinCrypto, PinLockoutPolicy, OverlayStateMachine, UrlPolicy, UsageAccumulator, ForegroundEventResolver
 │   │   ├── data/             # JsonCodec, TokenCrypto (Keystore AES-GCM), LocalStore (atomico), SyncClient (HTTPS-only), AppRepository
@@ -148,7 +156,7 @@ parental-control-categorie/
 │   └── scripts/              # build-manual.sh e run-unit-tests.sh
 ├── server/                   # Server REST Node 24 (zero dipendenze esterne) + Dockerfile + test node --test
 └── dist/
-    └── tempo-famiglia-v1.8-debug.apk
+    └── tempo-famiglia-v1.9-debug.apk
 ```
 
 ---
@@ -162,7 +170,7 @@ parental-control-categorie/
 > - **NON** attivare Dati di utilizzo o Sovrapposizione per questa app nel profilo dei genitori.
 
 1. **Passa al profilo secondario** della bambina.
-2. Trasferisci `dist/tempo-famiglia-v1.8-debug.apk` in quel profilo e installalo.
+2. Trasferisci `dist/tempo-famiglia-v1.9-debug.apk` in quel profilo e installalo.
 3. Se **Google Family Link** chiede approvazione per origini sconosciute, autorizza temporaneamente dal telefono del genitore e richiudi l'opzione subito dopo l'installazione.
 4. Apri **Tempo Famiglia**, imposta nome bambina, nome dispositivo, **PIN genitore**, inserisci e verifica il tuo server HTTPS (es. `https://tempo.tuodominio.it`) e scegli **"Crea una nuova famiglia"**, **"Collega con codice famiglia"** oppure la modalità locale.
 
@@ -201,7 +209,7 @@ npm test
 
 - **Disinstallazione / arresto forzato / revoca permessi:** senza *Device Admin* né *Device Owner* un utente che entra nelle Impostazioni del profilo può revocare i permessi, fermare l'app o disinstallarla. La mitigazione è data da Family Link, PIN in app e segnalazione dei permessi mancanti via heartbeat al server.
 - **Ritardo blocco (~2–3s):** il polling `UsageStatsManager` ogni ~2s garantisce compatibilità con Play Protect, ma non è istantaneo come `AccessibilityService`.
-- **Riavvio su Android 14/15:** se la ROM blocca l'avvio automatico del Foreground Service al boot (`ForegroundServiceStartNotAllowedException`), `BootAndWatchdogReceiver` cattura l'eccezione senza crash, ripianifica il watchdog e mostra una notifica di riattivazione.
+- **Riavvio su Android 14/15/16:** se la ROM blocca l'avvio automatico del Foreground Service al boot (`ForegroundServiceStartNotAllowedException`), `BootAndWatchdogReceiver` cattura l'eccezione senza crash, ripianifica il watchdog e mostra una notifica di riattivazione.
 - **Perché NON usiamo Device Owner / MDM:** richiede reset di fabbrica, controlla l'intero dispositivo e confligge con Family Link e col profilo primario dei genitori.
 
 ---

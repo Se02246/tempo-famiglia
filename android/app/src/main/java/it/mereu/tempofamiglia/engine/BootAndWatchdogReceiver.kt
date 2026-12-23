@@ -12,7 +12,7 @@ import it.mereu.tempofamiglia.MainActivity
 
 /**
  * Riavvia il servizio di controllo dopo il boot, l'aggiornamento dell'app o il watchdog.
- * Su Android 14/15 gestisce in modo sicuro eventuali ForegroundServiceStartNotAllowedException.
+ * Su Android 14/15/16 gestisce in modo sicuro eventuali ForegroundServiceStartNotAllowedException.
  */
 class BootAndWatchdogReceiver : BroadcastReceiver() {
 

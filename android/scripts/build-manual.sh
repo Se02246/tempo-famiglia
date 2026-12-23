@@ -8,13 +8,21 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$APP_ROOT/.." && pwd)"
 TC="$HOME/workspace/toolchain"
-BT="$TC/android-sdk/build-tools/35.0.0"
-ANDROID_JAR="$TC/android-sdk/platforms/android-35/android.jar"
+if [ -d "$TC/android-sdk/build-tools/36.0.0" ]; then
+  BT="$TC/android-sdk/build-tools/36.0.0"
+else
+  BT="$TC/android-sdk/build-tools/35.0.0"
+fi
+ANDROID_JAR="$TC/android-sdk/platforms/android-36/android.jar"
+if [ ! -f "$ANDROID_JAR" ]; then
+  echo "ERRORE: Android SDK Platform 36 mancante ($ANDROID_JAR). Impossibile compilare APK targetSdk 36 localmente." >&2
+  exit 1
+fi
 export JAVA_HOME="$TC/jdk"
 export PATH="$JAVA_HOME/bin:$PATH"
 
 B="$APP_ROOT/build-manual"
-DIST_APK="$REPO_ROOT/dist/tempo-famiglia-v1.8-debug.apk"
+DIST_APK="$REPO_ROOT/dist/tempo-famiglia-v1.9-debug.apk"
 PKG_NAME="it.mereu.tempofamiglia"
 
 rm -rf "$B"
@@ -52,7 +60,7 @@ pkg = sys.argv[3]
 # Inserisce package e uses-sdk
 src = src.replace(
     'xmlns:tools="http://schemas.android.com/tools">',
-    f'xmlns:tools="http://schemas.android.com/tools"\n    package="{pkg}">\n    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />',
+    f'xmlns:tools="http://schemas.android.com/tools"\n    package="{pkg}">\n    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36" />',
     1
 )
 src = src.replace('<application', '<application android:extractNativeLibs="true"', 1)
@@ -74,8 +82,8 @@ EOF
 echo "== 4. aapt2 link =="
 "$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$B/AndroidManifest.xml" \
   --java "$B/gen" --extra-packages "$PKGS" --auto-add-overlay \
-  --min-sdk-version 29 --target-sdk-version 35 \
-  --version-code 9 --version-name 1.8 \
+  --min-sdk-version 29 --target-sdk-version 36 \
+  --version-code 10 --version-name 1.9 \
   -o "$B/unsigned.apk" "$B"/flats/*.zip
 
 echo "== 5. javac R.java =="
