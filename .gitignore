@@ -1,0 +1,28 @@
+# Build & Gradle
+.gradle-home/
+android/.gradle/
+android/build/
+android/app/build/
+android/build-manual/
+android/local.properties
+
+# Binari APK / firme
+dist/*.apk
+dist/*.idsig
+
+# Node / dati server
+node_modules/
+server/node_modules/
+server/data/
+
+# Segreti e configurazioni locali
+.env
+.env.*
+server/.env
+server/.env.*
+*.keystore
+*.jks
+
+# Log e file OS
+*.log
+.DS_Store

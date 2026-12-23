@@ -1,0 +1,236 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const STATE_FILE = 'state.json';
+const SEEN_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
+export const STATS_RETENTION_DAYS = 90;
+
+export function hashToken(token) {
+  return crypto.createHash('sha256').update(String(token), 'utf8').digest('hex');
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function normalizeEmail(raw) {
+  if (typeof raw !== 'string') return null;
+  if (/[\r\n]/.test(raw)) return null;
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned || cleaned.length > 254 || !EMAIL_RE.test(cleaned)) return null;
+  return cleaned;
+}
+
+export function generateSalt() {
+  return crypto.randomBytes(16).toString('hex');
+}
+
+export function hashOtp(code, salt) {
+  return crypto.pbkdf2Sync(String(code), String(salt), 60_000, 32, 'sha256').toString('hex');
+}
+
+export function verifyOtpHash(code, salt, expectedHash) {
+  if (typeof code !== 'string' || typeof salt !== 'string' || typeof expectedHash !== 'string') {
+    return false;
+  }
+  const actual = hashOtp(code, salt);
+  return verifyTokenHash(actual, expectedHash);
+}
+
+export function verifyTokenHash(hashA, hashB) {
+  if (typeof hashA !== 'string' || typeof hashB !== 'string') return false;
+  if (hashA.length !== hashB.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(hashA, 'hex'), Buffer.from(hashB, 'hex'));
+  } catch {
+    return false;
+  }
+}
+
+export function generateToken() {
+  return crypto.randomBytes(32).toString('base64url');
+}
+
+export function generatePairingCode() {
+  return String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+}
+
+export function generateId(prefix = 'id') {
+  return `${prefix}_${crypto.randomBytes(12).toString('hex')}`;
+}
+
+export function createDefaultConfig(nowMs = Date.now(), deviceId = 'seed') {
+  return {
+    childName: 'Bambina',
+    avatarColorHex: '#1A73E8',
+    warningThresholdMinutes: 10,
+    globalDailyLimitMinutes: null,
+    deviceDailyLimitMinutes: null,
+    devicePerDayLimits: {},
+    deviceLimitOverrides: {},
+    defaultCategoryId: null,
+    exemptPackages: [],
+    categories: [
+      {
+        id: 'giochi',
+        name: 'Giochi',
+        icon: 'games',
+        colorHex: '#1A73E8',
+        enabled: true,
+        dailyLimitMinutes: 60,
+        perDayLimits: {},
+        packages: [
+          'com.epicgames.fortnite',
+          'com.mojang.minecraftpe',
+          'com.roblox.client',
+        ],
+      },
+      {
+        id: 'film',
+        name: 'Film',
+        icon: 'film',
+        colorHex: '#E37400',
+        enabled: true,
+        dailyLimitMinutes: 180,
+        perDayLimits: {},
+        packages: [
+          'com.netflix.mediaclient',
+          'com.amazon.avod.thirdpartyclient',
+        ],
+      },
+    ],
+    appOverrides: {},
+    downtime: {
+      enabled: false,
+      startMinutes: 21 * 60,
+      endMinutes: 7 * 60 + 30,
+      daysOfWeek: [1, 2, 3, 4, 5, 6, 7],
+      exemptCategoryIds: [],
+    },
+    dailyAdjustments: {},
+    updatedAtMs: nowMs,
+    updatedByDeviceId: deviceId,
+  };
+}
+
+function emptyState() {
+  return {
+    schemaVersion: 2,
+    families: {},
+    authCodes: {},
+  };
+}
+
+export class JsonStore {
+  constructor(dataDir) {
+    this.dataDir = path.resolve(dataDir);
+    this.filePath = path.join(this.dataDir, STATE_FILE);
+    this.state = emptyState();
+    this._ensureDir();
+    this._load();
+  }
+
+  _ensureDir() {
+    fs.mkdirSync(this.dataDir, { recursive: true });
+  }
+
+  _load() {
+    if (!fs.existsSync(this.filePath)) {
+      this.state = emptyState();
+      return;
+    }
+    const raw = fs.readFileSync(this.filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.families !== 'object') {
+      throw new Error('File di stato non valido');
+    }
+    if (!parsed.authCodes || typeof parsed.authCodes !== 'object') {
+      parsed.authCodes = {};
+    }
+    this.state = parsed;
+  }
+
+  save() {
+    this._ensureDir();
+    const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    const serialized = JSON.stringify(this.state, null, 2);
+    const fd = fs.openSync(tmpPath, 'w', 0o600);
+    try {
+      fs.writeFileSync(fd, serialized, 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmpPath, this.filePath);
+  }
+
+  pruneExpired(nowMs = Date.now(), todayKey = null) {
+    let changed = false;
+    if (this.state.authCodes && typeof this.state.authCodes === 'object') {
+      for (const [key, entry] of Object.entries(this.state.authCodes)) {
+        if (!entry || entry.used || entry.expiresAtMs + 60_000 < nowMs) {
+          delete this.state.authCodes[key];
+          changed = true;
+        }
+      }
+    }
+    let cutoffDayKey = null;
+    if (todayKey && /^\d{4}-\d{2}-\d{2}$/.test(todayKey)) {
+      const [y, m, d] = todayKey.split('-').map(Number);
+      const cut = new Date(Date.UTC(y, m - 1, d - (STATS_RETENTION_DAYS - 1)));
+      cutoffDayKey = `${String(cut.getUTCFullYear()).padStart(4, '0')}-${String(cut.getUTCMonth() + 1).padStart(2, '0')}-${String(cut.getUTCDate()).padStart(2, '0')}`;
+    }
+    for (const family of Object.values(this.state.families)) {
+      if (cutoffDayKey && family.usageByDay && typeof family.usageByDay === 'object') {
+        for (const day of Object.keys(family.usageByDay)) {
+          if (day < cutoffDayKey) {
+            delete family.usageByDay[day];
+            changed = true;
+          }
+        }
+      }
+      if (family.pairingCodes) {
+        for (const [code, entry] of Object.entries(family.pairingCodes)) {
+          if (entry.used || entry.expiresAtMs + 60_000 < nowMs) {
+            delete family.pairingCodes[code];
+            changed = true;
+          }
+        }
+      }
+      if (family.seenEventIds) {
+        const cutoff = nowMs - SEEN_RETENTION_MS;
+        for (const [eventId, recordedAt] of Object.entries(family.seenEventIds)) {
+          if (recordedAt < cutoff) {
+            delete family.seenEventIds[eventId];
+            changed = true;
+          }
+        }
+      }
+    }
+    return changed;
+  }
+
+  findFamilyByEmail(email) {
+    const normalized = normalizeEmail(email);
+    if (!normalized) return null;
+    for (const [familyId, family] of Object.entries(this.state.families)) {
+      if (family && normalizeEmail(family.email) === normalized) {
+        return { familyId, family };
+      }
+    }
+    return null;
+  }
+
+  findFamilyAndDeviceByToken(rawToken) {
+    if (!rawToken) return null;
+    const candidateHash = hashToken(rawToken);
+    for (const [familyId, family] of Object.entries(this.state.families)) {
+      if (!family.devices) continue;
+      for (const [deviceId, device] of Object.entries(family.devices)) {
+        if (verifyTokenHash(device.tokenHash, candidateHash)) {
+          return { familyId, family, deviceId, device };
+        }
+      }
+    }
+    return null;
+  }
+}
