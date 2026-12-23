@@ -1,8 +1,32 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun signingProp(envKey: String, propKey: String): String? =
+    System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty(propKey)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFilePath = signingProp("TEMPO_RELEASE_STORE_FILE", "release.storeFile")
+val releaseStorePassword = signingProp("TEMPO_RELEASE_STORE_PASSWORD", "release.storePassword")
+val releaseKeyAlias = signingProp("TEMPO_RELEASE_KEY_ALIAS", "release.keyAlias")
+val releaseKeyPassword = signingProp("TEMPO_RELEASE_KEY_PASSWORD", "release.keyPassword")
+val releaseStoreFile = releaseStoreFilePath?.let { file(it) }
+val hasReleaseSigning = releaseStoreFile != null &&
+    releaseStoreFile.isFile &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
 
 android {
     namespace = "it.mereu.tempofamiglia"
@@ -12,13 +36,27 @@ android {
         applicationId = "it.mereu.tempofamiglia"
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.7"
+        versionCode = 9
+        versionName = "1.8"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

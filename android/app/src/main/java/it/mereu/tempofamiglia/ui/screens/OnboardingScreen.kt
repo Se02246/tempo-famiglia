@@ -49,9 +49,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import it.mereu.tempofamiglia.data.ApiResult
 import it.mereu.tempofamiglia.data.AppRepository
+import it.mereu.tempofamiglia.data.ServerDefaults
 import it.mereu.tempofamiglia.domain.AuthValidation
 import it.mereu.tempofamiglia.domain.PinCrypto
 import it.mereu.tempofamiglia.domain.SeedDefaults
+import it.mereu.tempofamiglia.domain.UrlPolicy
 import it.mereu.tempofamiglia.ui.components.ChildAvatar
 import it.mereu.tempofamiglia.ui.components.FamilyCard
 import it.mereu.tempofamiglia.ui.theme.TempoColors
@@ -72,12 +74,22 @@ fun OnboardingScreen(
     var deviceName by remember { mutableStateOf(snap.deviceName) }
     var pin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
+    var serverUrlInput by remember { mutableStateOf(snap.serverUrl) }
+    var verifiedServerUrl by remember { mutableStateOf<String?>(null) }
+    var checkingServer by remember { mutableStateOf(false) }
+    var healthOk by remember { mutableStateOf(false) }
+    var healthMessage by remember { mutableStateOf<String?>(null) }
+    var createdServerUrl by remember { mutableStateOf("") }
     var showJoinInput by remember { mutableStateOf(false) }
     var familyCodeInput by remember { mutableStateOf("") }
     var createdFamilyCode by remember { mutableStateOf<String?>(null) }
     var copiedFeedback by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+
+    val normalizedServerUrl = UrlPolicy.normalizeServerUrl(serverUrlInput)
+    val serverValidationError = if (serverUrlInput.isBlank()) null else UrlPolicy.validateServerUrl(normalizedServerUrl)
+    val isServerVerified = verifiedServerUrl != null && verifiedServerUrl == normalizedServerUrl
 
     fun copyToClipboard(text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
@@ -153,6 +165,15 @@ fun OnboardingScreen(
                         color = TempoColors.TextPrimary,
                         textAlign = TextAlign.Center
                     )
+                    if (createdServerUrl.isNotBlank()) {
+                        Text(
+                            text = "Server collegato: $createdServerUrl",
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = TempoColors.TextSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                     OutlinedButton(
                         onClick = { copyToClipboard(justCreated) },
                         shape = RoundedCornerShape(20.dp)
@@ -314,12 +335,99 @@ fun OnboardingScreen(
 
         FamilyCard {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("3. Famiglia sincronizzata", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                Text("3. Server personale e famiglia", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                 Text(
-                    "Scegli se creare un nuovo gruppo famiglia oppure collegare questo dispositivo con un codice esistente.",
+                    ServerDefaults.SERVER_EXPLANATION_TEXT,
                     fontSize = 12.sp,
                     color = TempoColors.TextSecondary
                 )
+
+                OutlinedTextField(
+                    value = serverUrlInput,
+                    onValueChange = {
+                        serverUrlInput = it
+                        error = null
+                        val nextNorm = UrlPolicy.normalizeServerUrl(it)
+                        if (nextNorm != verifiedServerUrl) {
+                            healthOk = false
+                            healthMessage = null
+                        }
+                    },
+                    label = { Text("Indirizzo del tuo server (HTTPS)") },
+                    placeholder = { Text(ServerDefaults.PLACEHOLDER_SERVER_URL) },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        autoCorrect = false
+                    ),
+                    isError = serverValidationError != null,
+                    supportingText = {
+                        Text(serverValidationError ?: "Esempio: ${ServerDefaults.PLACEHOLDER_SERVER_URL}")
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedButton(
+                    onClick = {
+                        error = null
+                        val targetUrl = UrlPolicy.normalizeServerUrl(serverUrlInput)
+                        serverUrlInput = targetUrl
+                        val vErr = UrlPolicy.validateServerUrl(targetUrl)
+                        if (vErr != null) {
+                            verifiedServerUrl = null
+                            healthOk = false
+                            healthMessage = vErr
+                            return@OutlinedButton
+                        }
+                        checkingServer = true
+                        healthMessage = null
+                        scope.launch {
+                            when (val r = repo.checkServerHealth(targetUrl)) {
+                                is ApiResult.Ok -> {
+                                    verifiedServerUrl = targetUrl
+                                    healthOk = true
+                                    healthMessage = UrlPolicy.formatHealthOkMessage(r.data.app, r.data.version)
+                                }
+                                is ApiResult.Err -> {
+                                    verifiedServerUrl = null
+                                    healthOk = false
+                                    healthMessage = UrlPolicy.mapHealthErrorMessage(r.code, r.message)
+                                }
+                            }
+                            checkingServer = false
+                        }
+                    },
+                    enabled = !busy && !checkingServer && serverUrlInput.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    shape = RoundedCornerShape(23.dp)
+                ) {
+                    Text(if (checkingServer) "Verifica in corso…" else "Verifica server", fontWeight = FontWeight.SemiBold)
+                }
+
+                if (healthMessage != null) {
+                    FamilyCard(
+                        containerColor = if (healthOk) TempoColors.SuccessContainer.copy(alpha = 0.8f)
+                        else TempoColors.DangerContainer.copy(alpha = 0.8f),
+                        borderColor = if (healthOk) TempoColors.Success.copy(alpha = 0.35f)
+                        else TempoColors.Danger.copy(alpha = 0.35f)
+                    ) {
+                        Text(
+                            text = if (healthOk) "✓ $healthMessage" else healthMessage!!,
+                            fontSize = 12.sp,
+                            color = if (healthOk) TempoColors.Success else TempoColors.Danger,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
+                if (!isServerVerified) {
+                    Text(
+                        "Verifica prima il tuo server per abilitare creazione o collegamento.",
+                        fontSize = 12.sp,
+                        color = TempoColors.TextSecondary
+                    )
+                }
 
                 if (!showJoinInput) {
                     Button(
@@ -327,11 +435,13 @@ fun OnboardingScreen(
                             error = null
                             if (!saveProfileAndPin()) return@Button
                             val cleanDevice = deviceName.trim().ifEmpty { snap.deviceName }
+                            val targetUrl = normalizedServerUrl
                             busy = true
                             scope.launch {
-                                when (val r = repo.createFamily(cleanDevice)) {
+                                when (val r = repo.createFamily(targetUrl, cleanDevice)) {
                                     is ApiResult.Ok -> {
                                         val formatted = AuthValidation.formatFamilyCode(r.data.familyCode) ?: r.data.familyCode
+                                        createdServerUrl = targetUrl
                                         createdFamilyCode = formatted
                                     }
                                     is ApiResult.Err -> {
@@ -341,7 +451,7 @@ fun OnboardingScreen(
                                 busy = false
                             }
                         },
-                        enabled = !busy,
+                        enabled = !busy && !checkingServer && isServerVerified,
                         modifier = Modifier.fillMaxWidth().height(50.dp),
                         shape = RoundedCornerShape(25.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
@@ -354,7 +464,7 @@ fun OnboardingScreen(
                             error = null
                             showJoinInput = true
                         },
-                        enabled = !busy,
+                        enabled = !busy && !checkingServer && isServerVerified,
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                         shape = RoundedCornerShape(24.dp)
                     ) {
@@ -385,9 +495,10 @@ fun OnboardingScreen(
                                 return@Button
                             }
                             val cleanDevice = deviceName.trim().ifEmpty { snap.deviceName }
+                            val targetUrl = normalizedServerUrl
                             busy = true
                             scope.launch {
-                                when (val r = repo.joinFamily(familyCodeInput, cleanDevice)) {
+                                when (val r = repo.joinFamily(targetUrl, familyCodeInput, cleanDevice)) {
                                     is ApiResult.Ok -> {
                                         repo.store.setFirstRunCompleted(true)
                                         onCompleted()
@@ -399,7 +510,7 @@ fun OnboardingScreen(
                                 busy = false
                             }
                         },
-                        enabled = !busy,
+                        enabled = !busy && !checkingServer && isServerVerified,
                         modifier = Modifier.fillMaxWidth().height(50.dp),
                         shape = RoundedCornerShape(25.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)

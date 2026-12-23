@@ -20,6 +20,7 @@ import it.mereu.tempofamiglia.domain.LimitEngine
 import it.mereu.tempofamiglia.domain.PinCrypto
 import it.mereu.tempofamiglia.domain.StatsEngine
 import it.mereu.tempofamiglia.domain.StatsReport
+import it.mereu.tempofamiglia.domain.UrlPolicy
 import it.mereu.tempofamiglia.engine.PermissionHelper
 import it.mereu.tempofamiglia.widget.TempoWidgetProvider
 import kotlinx.coroutines.CoroutineScope
@@ -155,22 +156,32 @@ class AppRepository private constructor(context: Context) {
     }
 
     fun effectiveServerUrl(): String =
-        store.state.value.serverUrl.ifBlank { ServerDefaults.DEFAULT_SERVER_URL }
+        UrlPolicy.normalizeServerUrl(store.state.value.serverUrl)
 
-    fun resetServerUrlToDefault() {
-        store.setServerUrl(ServerDefaults.DEFAULT_SERVER_URL)
-    }
+    suspend fun checkServerHealth(rawServerUrl: String): ApiResult<ServerHealthInfo> =
+        withContext(Dispatchers.IO) {
+            val normalized = UrlPolicy.normalizeServerUrl(rawServerUrl)
+            val err = UrlPolicy.validateServerUrl(normalized)
+            if (err != null) {
+                return@withContext ApiResult.Err(0, err)
+            }
+            syncClient.health(normalized)
+        }
 
     fun getSavedFamilyCode(): String = store.getFamilyCode()
 
-    suspend fun createFamily(deviceName: String): ApiResult<PairingResponse> = withContext(Dispatchers.IO) {
+    suspend fun createFamily(serverUrl: String, deviceName: String): ApiResult<PairingResponse> = withContext(Dispatchers.IO) {
+        val normalized = UrlPolicy.normalizeServerUrl(serverUrl)
+        val validationError = UrlPolicy.validateServerUrl(normalized)
+        if (validationError != null) {
+            return@withContext ApiResult.Err(0, validationError)
+        }
         val snap = store.state.value
-        val url = effectiveServerUrl()
         val cleanName = deviceName.trim().ifEmpty { snap.deviceName }
         store.setDeviceName(cleanName)
         val perms = PermissionHelper.snapshot(appContext)
         val res = syncClient.createFamily(
-            baseUrl = url,
+            baseUrl = normalized,
             deviceId = snap.deviceId,
             deviceName = cleanName,
             config = snap.config,
@@ -180,7 +191,7 @@ class AppRepository private constructor(context: Context) {
         if (res is ApiResult.Ok) {
             val formattedCode = AuthValidation.formatFamilyCode(res.data.familyCode) ?: res.data.familyCode
             store.savePairing(
-                serverUrl = url,
+                serverUrl = normalized,
                 familyId = res.data.familyId,
                 deviceId = res.data.deviceId,
                 deviceToken = res.data.deviceToken,
@@ -194,17 +205,21 @@ class AppRepository private constructor(context: Context) {
         res
     }
 
-    suspend fun joinFamily(rawFamilyCode: String, deviceName: String): ApiResult<PairingResponse> =
+    suspend fun joinFamily(serverUrl: String, rawFamilyCode: String, deviceName: String): ApiResult<PairingResponse> =
         withContext(Dispatchers.IO) {
+            val normalized = UrlPolicy.normalizeServerUrl(serverUrl)
+            val validationError = UrlPolicy.validateServerUrl(normalized)
+            if (validationError != null) {
+                return@withContext ApiResult.Err(0, validationError)
+            }
             val formatted = AuthValidation.formatFamilyCode(rawFamilyCode)
                 ?: return@withContext ApiResult.Err(400, "Formato codice famiglia non valido (es. TF-XXXX-XXXX-XXXX).")
             val snap = store.state.value
-            val url = effectiveServerUrl()
             val cleanName = deviceName.trim().ifEmpty { snap.deviceName }
             store.setDeviceName(cleanName)
             val perms = PermissionHelper.snapshot(appContext)
             val res = syncClient.joinFamily(
-                baseUrl = url,
+                baseUrl = normalized,
                 familyCode = formatted,
                 deviceId = snap.deviceId,
                 deviceName = cleanName,
@@ -213,7 +228,7 @@ class AppRepository private constructor(context: Context) {
             )
             if (res is ApiResult.Ok) {
                 store.savePairing(
-                    serverUrl = url,
+                    serverUrl = normalized,
                     familyId = res.data.familyId,
                     deviceId = res.data.deviceId,
                     deviceToken = res.data.deviceToken,
@@ -230,10 +245,14 @@ class AppRepository private constructor(context: Context) {
     suspend fun regenerateFamilyCode(): ApiResult<String> = withContext(Dispatchers.IO) {
         val snap = store.state.value
         val token = store.getDeviceToken()
+        val url = effectiveServerUrl()
         if (!snap.isPaired || token.isBlank()) {
             return@withContext ApiResult.Err(0, "Collega prima questo dispositivo a una famiglia.")
         }
-        when (val r = syncClient.regenerateFamilyCode(effectiveServerUrl(), token)) {
+        if (url.isBlank()) {
+            return@withContext ApiResult.Err(0, "Server non configurato.")
+        }
+        when (val r = syncClient.regenerateFamilyCode(url, token)) {
             is ApiResult.Ok -> {
                 val formatted = AuthValidation.formatFamilyCode(r.data) ?: r.data
                 store.saveFamilyCode(formatted)
@@ -252,10 +271,14 @@ class AppRepository private constructor(context: Context) {
                 ?: return@withContext ApiResult.Err(400, "Formato codice famiglia non valido (es. TF-XXXX-XXXX-XXXX).")
             val snap = store.state.value
             val token = store.getDeviceToken()
+            val url = effectiveServerUrl()
             if (!snap.isPaired || token.isBlank()) {
                 return@withContext ApiResult.Err(0, "Recupero PIN disponibile solo con una famiglia collegata.")
             }
-            when (val r = syncClient.verifyFamilyCode(effectiveServerUrl(), token, formatted)) {
+            if (url.isBlank()) {
+                return@withContext ApiResult.Err(0, "Server non configurato.")
+            }
+            when (val r = syncClient.verifyFamilyCode(url, token, formatted)) {
                 is ApiResult.Ok -> {
                     if (r.data) {
                         store.setPin(newPin)
@@ -502,7 +525,7 @@ class AppRepository private constructor(context: Context) {
     }
 
     companion object {
-        const val APP_VERSION = "1.7"
+        const val APP_VERSION = "1.8"
 
         private val KNOWN_APP_LABELS = mapOf(
             "com.epicgames.fortnite" to "Fortnite",

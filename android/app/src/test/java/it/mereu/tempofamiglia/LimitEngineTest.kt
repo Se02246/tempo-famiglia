@@ -240,14 +240,47 @@ class LimitEngineTest {
 
     @Test
     fun urlPolicyAllowsHttpsAndLoopbackOnly() {
-        assertNull(UrlPolicy.validateServerUrl("https://tempo.esempio.it"))
-        assertNull(UrlPolicy.validateServerUrl("https://tempo.esempio.it:8443"))
+        assertEquals("https://tempo.tuodominio.it", UrlPolicy.normalizeServerUrl("  https://tempo.tuodominio.it///  "))
+
+        assertNull(UrlPolicy.validateServerUrl("https://tempo.tuodominio.it"))
+        assertNull(UrlPolicy.validateServerUrl("https://tempo.tuodominio.it:8443"))
+        assertNull(UrlPolicy.validateServerUrl("https://tempo.tuodominio.it/"))
         assertNull(UrlPolicy.validateServerUrl("http://localhost:3000"))
         assertNull(UrlPolicy.validateServerUrl("http://127.0.0.1:3000"))
-        assertTrue(UrlPolicy.validateServerUrl("http://tempo.esempio.it") != null)
+
+        assertTrue(UrlPolicy.validateServerUrl("http://tempo.tuodominio.it") != null)
         assertTrue(UrlPolicy.validateServerUrl("http://192.168.1.50:3000") != null)
-        assertTrue(UrlPolicy.validateServerUrl("ftp://tempo.esempio.it") != null)
+        assertTrue(UrlPolicy.validateServerUrl("https://user:pass@tempo.tuodominio.it") != null)
+        assertTrue(UrlPolicy.validateServerUrl("https://user@tempo.tuodominio.it") != null)
+        assertTrue(UrlPolicy.validateServerUrl("https://@tempo.tuodominio.it") != null)
+        assertTrue(UrlPolicy.validateServerUrl("https://tempo.tuodominio.it?a=1") != null)
+        assertTrue(UrlPolicy.validateServerUrl("https://tempo.tuodominio.it?") != null)
+        assertTrue(UrlPolicy.validateServerUrl("https://tempo.tuodominio.it#top") != null)
+        assertTrue(UrlPolicy.validateServerUrl("https://tempo.tuodominio.it con spazi") != null)
+        assertTrue(UrlPolicy.validateServerUrl("ftp://tempo.tuodominio.it") != null)
         assertTrue(UrlPolicy.validateServerUrl("") != null)
+
+        assertEquals(
+            "Server raggiungibile (tempo-famiglia v1.0.0)",
+            UrlPolicy.formatHealthOkMessage("tempo-famiglia", "1.0.0")
+        )
+        assertEquals(
+            "Server raggiungibile (tempo-famiglia)",
+            UrlPolicy.formatHealthOkMessage("tempo-famiglia", "")
+        )
+        assertEquals(
+            "Server Tempo Famiglia raggiungibile",
+            UrlPolicy.formatHealthOkMessage(null, null)
+        )
+
+        assertTrue(UrlPolicy.mapHealthErrorMessage(0, "URL non valido").contains("non valido"))
+        assertTrue(UrlPolicy.mapHealthErrorMessage(-1, "SSLHandshakeException").contains("certificato"))
+        assertTrue(UrlPolicy.mapHealthErrorMessage(-1, "SocketTimeoutException: timed out").contains("Timeout"))
+        assertTrue(UrlPolicy.mapHealthErrorMessage(-1, "UnknownHostException").contains("Dominio"))
+        assertTrue(UrlPolicy.mapHealthErrorMessage(-1, "ConnectException: Connection refused").contains("rifiutata"))
+        assertTrue(UrlPolicy.mapHealthErrorMessage(-1, "Network error").contains("non raggiungibile"))
+        assertTrue(UrlPolicy.mapHealthErrorMessage(404).contains("404"))
+        assertTrue(UrlPolicy.mapHealthErrorMessage(502).contains("502"))
     }
 
     @Test

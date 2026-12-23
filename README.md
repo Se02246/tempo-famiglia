@@ -1,11 +1,34 @@
-# Tempo Famiglia (v1.7)
+# Tempo Famiglia (v1.8)
 
 Controllo genitori con **categorie sincronizzate tra più dispositivi Android**, pensato per affiancare Google Family Link **solo nel profilo secondario della bambina** (tablet e telefoni dei genitori).
 
 > [!IMPORTANT]
-> **Stato di verifica dell'APK:** l'APK debug in [`dist/tempo-famiglia-v1.7-debug.apk`](dist/tempo-famiglia-v1.7-debug.apk) (`versionCode 8`, `versionName 1.7`) è **compilato, firmato e ispezionato staticamente**, ma **l'installazione reale (conferma Google Play Protect), il deploy Coolify e l'esecuzione a runtime su dispositivo reale/emulatore restano NON verificati**.
+> **Stato di verifica dell'APK:** l'APK debug in [`dist/tempo-famiglia-v1.8-debug.apk`](dist/tempo-famiglia-v1.8-debug.apk) (`versionCode 9`, `versionName 1.8`) è **compilato, firmato e ispezionato staticamente**, ma **l'installazione reale (conferma Google Play Protect), il deploy Coolify e l'esecuzione a runtime su dispositivo reale/emulatore restano NON verificati**.
 
-## Novità v1.7: accesso solo con codice famiglia (niente email, niente SMTP)
+## Novità v1.8: server personale inserito e verificato dall'utente (app pubblicabile)
+
+- **Nessun server hardcoded nell'app:** rimosso ogni indirizzo personale predefinito; le nuove installazioni partono con campo server vuoto, mentre i dispositivi già collegati conservano automaticamente il server salvato.
+- **Onboarding con verifica `/health`:** prima di creare o collegare una famiglia l'utente inserisce l'indirizzo HTTPS del proprio server di sincronizzazione (es. `https://tempo.tuodominio.it`, con validazione HTTPS, divieto di credenziali/query/frammenti e normalizzazione automatica) e preme **Verifica server** (`GET /health`). Creazione e collegamento si abilitano dopo la verifica riuscita.
+- **Schermata Dispositivi aggiornata:** mostra il server collegato; per cambiarlo occorre prima scollegare il dispositivo (**Esci da questo dispositivo**), poi modificare il server dietro PIN con la stessa validazione e verifica `/health`.
+- **Risposta `/health` arricchita sul server:** restituisce anche `app: "tempo-famiglia"` e `version`.
+- **Configurazione release pronta (senza chiavi nel repo):** `android/app/build.gradle.kts` supporta la firma release tramite variabili d'ambiente o `android/local.properties` non committato (vedi [`DEPLOY.md`](DEPLOY.md)).
+
+## Pubblicazione e server personale
+
+Tempo Famiglia è progettata per essere pubblicabile sul Play Store senza includere server o credenziali personali nel codice: **ogni famiglia usa il proprio server di sincronizzazione**.
+
+> *"Serve un server Tempo Famiglia tuo: è lui che sincronizza i dispositivi. Stesso server e stesso codice famiglia su tutti i dispositivi."*
+
+**Requisiti minimi per ospitare il server personale:**
+1. Avvia il container da `server/Dockerfile` su **Docker** o **Coolify** (porta interna `3000`, `DATA_DIR=/data`, `PORT=3000`, zero dipendenze npm e nessun SMTP).
+2. Esponi il servizio su un **dominio HTTPS** valido (es. `https://tempo.tuodominio.it` con certificato Let's Encrypt).
+3. Monta un **volume persistente su `/data`** per conservare `state.json`.
+4. Verifica `GET https://tempo.tuodominio.it/health` → deve rispondere `200 OK` con `"ok": true`, `"app": "tempo-famiglia"` e `"version"`.
+5. Inserisci quell'URL nell'app su tutti i dispositivi della famiglia e usa lo stesso codice famiglia.
+
+Per la guida completa (Coolify, Docker, verifiche post-deploy e firma AAB per Google Play Store) consulta [`DEPLOY.md`](DEPLOY.md).
+
+## Novità introdotte in v1.7: accesso solo con codice famiglia (niente email, niente SMTP)
 
 - **Abbandonato l'accesso email/OTP:** il server **non** richiede più alcuna variabile `SMTP_*` né `MAIL_FROM*`. Gli endpoint email (`POST /api/auth/request-code`, `verify-code`, `pin-reset/*`) rispondono `410 Gone` con messaggio chiaro.
 - **Nuovi endpoint codice famiglia:**
@@ -34,16 +57,17 @@ Controllo genitori con **categorie sincronizzate tra più dispositivi Android**,
   - Endpoint server `GET /api/stats?days=7|30|90`; in modalità locale/offline l'app usa gli aggregati locali e lo dichiara esplicitamente in UI.
   - **Tutto toccabile in sola lettura:** card categoria → dettaglio categoria (`7g`/`30g`, grafico barre, app della categoria, ripartizione per dispositivo); card dispositivo → dettaglio dispositivo; sezione *Statistiche e storico* (`7g`/`30g` + lista giorni *Oggi*, *Ieri*, date) → dettaglio giorno; riga app → storico giornaliero e ripartizione per dispositivo dell'app.
 
-## Server preconfigurato e sincronizzazione (aggiornato in v1.7)
+## Server personale e sincronizzazione (aggiornato in v1.8)
 
-- **Connessione automatica al server:** l'URL predefinito è centralizzato in una sola riga in [`ServerDefaults.kt`](android/app/src/main/java/it/mereu/tempofamiglia/data/ServerDefaults.kt) (`https://tempo.ordermaster.it`, da confermare con Sebastiano prima del deploy). L'onboarding non chiede più alcun link/URL.
+- **Nessun server preconfigurato:** l'app non include più alcun URL personale. [`ServerDefaults.kt`](android/app/src/main/java/it/mereu/tempofamiglia/data/ServerDefaults.kt) contiene solo il segnaposto di esempio (`https://tempo.tuodominio.it`) e il testo esplicativo per la UI.
+- **Inserimento e verifica obbligatoria:** in onboarding e in **Dispositivi** l'utente inserisce il proprio server HTTPS e lo verifica tramite `GET /health` prima di salvare, creare una famiglia o collegare un dispositivo.
 - **Solo codice famiglia (nessuna email, nessuna password, nessun SMTP):**
   - `POST /api/families/create`, `POST /api/families/join`, `POST /api/families/regenerate-code` e `POST /api/families/verify-code` con codice `TF-XXXX-XXXX-XXXX` salvato solo come **hash HMAC-SHA256 salato** per famiglia.
   - Gli endpoint email (`POST /api/auth/request-code`, `verify-code`, `pin-reset/*`) restituiscono `410 Gone`; `POST /api/families` (legacy) restituisce `403`.
   - Le famiglie create in precedenza restano compatibili con i propri dispositivi/token esistenti.
-  - Schermata **Dispositivi**: stato collegamento, codice famiglia cifrato (mascherato con **Mostra/Copia** dietro PIN), **Rigenera codice** (dietro PIN con conferma), **Esci da questo dispositivo** e **Impostazioni avanzate (emergenza)** dietro PIN per modificare manualmente l'URL server solo se necessario.
-  - Modalità locale (**"Usa senza account su questo dispositivo"**) sempre disponibile come scelta secondaria.
-- **Pronto per GitHub + Coolify:** vedi [`DEPLOY.md`](DEPLOY.md) e `.gitignore` aggiornato (niente APK, segreti `.env`, dati server o log committati).
+  - Schermata **Dispositivi**: mostra il server collegato (cambio server solo da scollegati e dietro PIN), stato collegamento, codice famiglia cifrato (mascherato con **Mostra/Copia** dietro PIN), **Rigenera codice** (dietro PIN con conferma) ed **Esci da questo dispositivo**.
+  - Modalità locale (**"Usa senza account su questo dispositivo"**) sempre disponibile come scelta secondaria senza bisogno di alcun server.
+- **Pronto per GitHub + Coolify + Play Store:** vedi [`DEPLOY.md`](DEPLOY.md) e `.gitignore` aggiornato (niente APK, AAB, keystore, segreti `.env`, dati server o log committati).
 
 ## Limite giornaliero totale + limite per singolo dispositivo (introdotti in v1.4)
 
@@ -111,7 +135,7 @@ Google Family Link offre limiti giornalieri **per dispositivo** e limiti per sin
 
 ```text
 parental-control-categorie/
-├── android/                  # Kotlin + Jetpack Compose Material 3 (minSdk 29, targetSdk 35, v1.7 / code 8)
+├── android/                  # Kotlin + Jetpack Compose Material 3 (minSdk 29, targetSdk 35, v1.8 / code 9)
 │   ├── app/src/main/java/it/mereu/tempofamiglia/
 │   │   ├── domain/           # Logica pura JVM: modelli, LimitEngine, ConfigMutations, PinCrypto, PinLockoutPolicy, OverlayStateMachine, UrlPolicy, UsageAccumulator, ForegroundEventResolver
 │   │   ├── data/             # JsonCodec, TokenCrypto (Keystore AES-GCM), LocalStore (atomico), SyncClient (HTTPS-only), AppRepository
@@ -123,7 +147,7 @@ parental-control-categorie/
 │   └── scripts/              # build-manual.sh e run-unit-tests.sh
 ├── server/                   # Server REST Node 24 (zero dipendenze esterne) + Dockerfile + test node --test
 └── dist/
-    └── tempo-famiglia-v1.7-debug.apk
+    └── tempo-famiglia-v1.8-debug.apk
 ```
 
 ---
@@ -137,9 +161,9 @@ parental-control-categorie/
 > - **NON** attivare Dati di utilizzo o Sovrapposizione per questa app nel profilo dei genitori.
 
 1. **Passa al profilo secondario** della bambina.
-2. Trasferisci `dist/tempo-famiglia-v1.7-debug.apk` in quel profilo e installalo.
+2. Trasferisci `dist/tempo-famiglia-v1.8-debug.apk` in quel profilo e installalo.
 3. Se **Google Family Link** chiede approvazione per origini sconosciute, autorizza temporaneamente dal telefono del genitore e richiudi l'opzione subito dopo l'installazione.
-4. Apri **Tempo Famiglia**, imposta nome bambina, nome dispositivo, **PIN genitore** e scegli **"Crea una nuova famiglia"**, **"Collega con codice famiglia"** oppure la modalità locale.
+4. Apri **Tempo Famiglia**, imposta nome bambina, nome dispositivo, **PIN genitore**, inserisci e verifica il tuo server HTTPS (es. `https://tempo.tuodominio.it`) e scegli **"Crea una nuova famiglia"**, **"Collega con codice famiglia"** oppure la modalità locale.
 
 ---
 

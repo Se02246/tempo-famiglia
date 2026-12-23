@@ -21,6 +21,14 @@ sealed class ApiResult<out T> {
     data class Err(val code: Int, val message: String, val body: JSONObject? = null) : ApiResult<Nothing>()
 }
 
+data class ServerHealthInfo(
+    val ok: Boolean,
+    val app: String = "",
+    val version: String = "",
+    val timeZone: String = "",
+    val today: String = ""
+)
+
 data class PairingResponse(
     val familyId: String,
     val familyCode: String = "",
@@ -54,7 +62,7 @@ data class ConfigSyncResponse(
 
 class SyncClient {
 
-    private fun normalizeBaseUrl(raw: String): String = raw.trim().trimEnd('/')
+    private fun normalizeBaseUrl(raw: String): String = UrlPolicy.normalizeServerUrl(raw)
 
     private fun request(
         baseUrl: String,
@@ -117,9 +125,29 @@ class SyncClient {
         }
     }
 
-    fun health(baseUrl: String): ApiResult<Boolean> =
+    fun health(baseUrl: String): ApiResult<ServerHealthInfo> =
         when (val r = request(baseUrl, "GET", "/health")) {
-            is ApiResult.Ok -> ApiResult.Ok(r.data.optBoolean("ok", false))
+            is ApiResult.Ok -> {
+                val ok = r.data.optBoolean("ok", false)
+                if (!ok) {
+                    ApiResult.Err(200, "Il server ha risposto, ma non è un server Tempo Famiglia valido.")
+                } else {
+                    val app = r.data.optString("app", "").trim()
+                    if (app.isNotBlank() && !app.equals("tempo-famiglia", ignoreCase = true)) {
+                        ApiResult.Err(200, "Questo indirizzo risponde ma appartiene a un altro servizio ($app), non a Tempo Famiglia.")
+                    } else {
+                        ApiResult.Ok(
+                            ServerHealthInfo(
+                                ok = true,
+                                app = app,
+                                version = r.data.optString("version", "").trim(),
+                                timeZone = r.data.optString("timeZone", "").trim(),
+                                today = r.data.optString("today", "").trim()
+                            )
+                        )
+                    }
+                }
+            }
             is ApiResult.Err -> r
         }
 

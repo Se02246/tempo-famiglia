@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import http from 'node:http';
 import {
   JsonStore,
@@ -19,6 +20,15 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_DELTA_BATCH = 500;
 const MAX_DELTA_SECONDS = 3600;
 const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
+const SERVER_APP_NAME = 'tempo-famiglia';
+const SERVER_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+})();
 
 function clampUpdatedAtMs(rawTs, nowMs) {
   const candidate = typeof rawTs === 'number' && Number.isFinite(rawTs) && rawTs > 0
@@ -436,6 +446,8 @@ export function createAppServer({
         sendJson(res, 200, {
           ok: true,
           status: 'ok',
+          app: SERVER_APP_NAME,
+          version: SERVER_VERSION,
           timeZone: TIME_ZONE,
           today: todayKey,
           serverTimeMs: nowMs,

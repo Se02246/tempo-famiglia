@@ -1,16 +1,16 @@
-# DEPLOY — Server Tempo Famiglia su Coolify (Hetzner)
+# DEPLOY — Server Tempo Famiglia (Docker / Coolify) e release Play Store
 
-> [!WARNING]
-> **Non ancora deployato.** Eseguire questa procedura solo dopo approvazione esplicita di Sebastiano e conferma del sottodominio definitivo (proposto: `https://tempo.ordermaster.it`). Tenere il servizio completamente separato da Order Master e Muse Catering.
+> [!IMPORTANT]
+> Dalla **v1.8** l'app Android **non contiene più alcun server preconfigurato**. Ogni famiglia inserisce e verifica direttamente in app il proprio server HTTPS di sincronizzazione (es. `https://tempo.tuodominio.it`).
 
 ## Prerequisiti
-1. Repository GitHub dedicato (es. `tempo-famiglia`) contenente questa cartella. *(Gli APK in `dist/*.apk`, i dati in `server/data/`, i file `.env` e i log sono già esclusi da `.gitignore`.)*
-2. Un record DNS `A` (o `CNAME`) per il sottodominio scelto (es. `tempo.ordermaster.it`) puntato all'IP del server Hetzner/Coolify.
-3. **Nessun server SMTP richiesto:** dalla v1.7 l'accesso e il recupero PIN funzionano esclusivamente tramite **codice famiglia** (`TF-XXXX-XXXX-XXXX`).
+1. Repository GitHub dedicato (es. `tempo-famiglia`) contenente questa cartella. *(Gli APK/AAB in `dist/`, i dati in `server/data/`, `android/local.properties`, keystore/chiavi, file `.env` e log sono già esclusi da `.gitignore`.)*
+2. Un record DNS `A` (o `CNAME`) per il tuo sottodominio (es. `tempo.tuodominio.it`) puntato al server su cui ospiti il container.
+3. **Nessun server SMTP richiesto:** accesso e recupero PIN funzionano esclusivamente tramite **codice famiglia** (`TF-XXXX-XXXX-XXXX`).
 
 ---
 
-## Configurazione del servizio in Coolify
+## Configurazione del server personale in Coolify
 
 1. In Coolify, apri il progetto desiderato (oppure crea un nuovo progetto `Tempo Famiglia` separato).
 2. Clicca **+ New Resource → Public/Private Repository (GitHub)** e seleziona il repository di Tempo Famiglia.
@@ -19,16 +19,42 @@
    - **Base Directory:** `/server`
    - **Dockerfile Location:** `/Dockerfile` (risolve `server/Dockerfile`)
    - **Port Exposes:** `3000`
-   - Il container gira già come utente non-root `node` (`node:24-alpine`, zero dipendenze npm esterne).
+   - Il container gira come utente non-root `node` (`node:24-alpine`, zero dipendenze npm esterne).
 4. **Dominio HTTPS:**
-   - Imposta `https://tempo.ordermaster.it` (oppure il sottodominio confermato da Sebastiano).
-   - Lascia attivo Let's Encrypt automatico di Coolify (forza HTTPS).
+   - Imposta il tuo dominio (es. `https://tempo.tuodominio.it`).
+   - Lascia attivo Let's Encrypt automatico (HTTPS obbligatorio; l'app rifiuta `http://` tranne loopback per test locali).
 5. **Volume persistente:**
    - Monta un volume persistente sul percorso interno **`/data`** (qui il server scrive atomicamente `state.json` con famiglie, hash HMAC-SHA256 salati dei codici famiglia, hash SHA-256 dei token, dispositivi e totali).
 6. **Health check:**
    - Path: `/health`
    - Port: `3000`
-   - Risposta attesa: `200 OK` con `{ "ok": true, "status": "ok", "timeZone": "Europe/Rome", ... }`.
+   - Risposta attesa: `200 OK` con:
+     ```json
+     {
+       "ok": true,
+       "status": "ok",
+       "app": "tempo-famiglia",
+       "version": "1.0.0",
+       "timeZone": "Europe/Rome",
+       "today": "YYYY-MM-DD",
+       "serverTimeMs": 0
+     }
+     ```
+
+### Avvio rapido con Docker (senza Coolify)
+
+```bash
+cd server
+docker build -t tempo-famiglia-server .
+docker run -d --name tempo-famiglia \
+  -p 127.0.0.1:3000:3000 \
+  -e PORT=3000 -e DATA_DIR=/data \
+  -v tempo_famiglia_data:/data \
+  --restart unless-stopped \
+  tempo-famiglia-server
+```
+
+Metti poi davanti un reverse proxy HTTPS (es. Caddy, Nginx o Traefik) che inoltri `https://tempo.tuodominio.it` a `http://127.0.0.1:3000`.
 
 ---
 
@@ -40,27 +66,77 @@
 | `DATA_DIR` | `/data` | Sì | Deve coincidere col volume persistente |
 
 > [!IMPORTANT]
-> Non sono più necessarie variabili `SMTP_*` né `MAIL_FROM*` (il server parte e funziona senza).  
+> Non sono necessarie variabili `SMTP_*` né `MAIL_FROM*`.  
 > Non inserire segreti reali in file `.md`, nel codice, in `Dockerfile` o nei log.  
 > Gli endpoint email (`POST /api/auth/request-code`, `verify-code`, `pin-reset/*`) restituiscono `410 Gone`. L'endpoint legacy `POST /api/families` restituisce `403`.  
-> Le famiglie già presenti in `/data/state.json` (create in precedenza via email) continuano a funzionare senza migrazione con i loro dispositivi/token esistenti.
-
----
-
-## Allineamento dominio nell'app Android
-
-Se Sebastiano conferma un sottodominio diverso da `https://tempo.ordermaster.it`, aggiorna **solo una riga** in:
-- [`android/app/src/main/java/it/mereu/tempofamiglia/data/ServerDefaults.kt`](android/app/src/main/java/it/mereu/tempofamiglia/data/ServerDefaults.kt)
-
-Poi ricostruisci l'APK (Gradle o `android/scripts/build-manual.sh`).
+> Le famiglie già presenti in `/data/state.json` continuano a funzionare con i loro dispositivi/token esistenti.
 
 ---
 
 ## Verifiche post-deploy
 
-1. Controlla `GET https://<tuo-sottodominio>/health` → deve restituire `200` con `"ok": true`.
-2. Verifica `POST https://<tuo-sottodominio>/api/families` → deve restituire `403`.
-3. Verifica `POST https://<tuo-sottodominio>/api/auth/request-code` → deve restituire `410`.
-4. Installa l'APK **v1.7** **nel solo profilo secondario della bambina** sul primo dispositivo, scegli **Crea una nuova famiglia** e conserva il codice `TF-XXXX-XXXX-XXXX` mostrato.
-5. Sul secondo dispositivo scegli **Collega con codice famiglia**, inserisci il codice (anche minuscolo o senza trattini) e verifica che i due dispositivi condividano lo stesso gruppo famiglia e la somma dei minuti.
-6. Fai un redeploy/restart del container in Coolify e verifica che i dati in `/data/state.json` persistano intatti.
+1. Controlla `GET https://tempo.tuodominio.it/health` → deve restituire `200` con `"ok": true`, `"app": "tempo-famiglia"` e `"version"`.
+2. Verifica `POST https://tempo.tuodominio.it/api/families` → deve restituire `403`.
+3. Verifica `POST https://tempo.tuodominio.it/api/auth/request-code` → deve restituire `410`.
+4. Installa l'app **v1.8** **nel solo profilo secondario della bambina** sul primo dispositivo.
+5. In onboarding inserisci `https://tempo.tuodominio.it`, premi **Verifica server** (esito atteso: `Server raggiungibile (tempo-famiglia v...)`), poi scegli **Crea una nuova famiglia** e conserva il codice `TF-XXXX-XXXX-XXXX` mostrato.
+6. Sul secondo dispositivo inserisci lo **stesso** indirizzo server, verifica `/health`, scegli **Collega con codice famiglia** e verifica la condivisione di categorie e minuti.
+7. Fai un riavvio/redeploy del container e verifica che i dati in `/data/state.json` persistano intatti.
+
+---
+
+## Build release e AAB firmato per Google Play Store
+
+`android/app/build.gradle.kts` legge la configurazione di firma release **solo dall'esterno del repository** (nessuna chiave o password va mai committata).
+
+### 1. Crea la keystore di upload FUORI dal repository
+
+```bash
+mkdir -p "$HOME/.android-keys"
+keytool -genkeypair -v \
+  -storetype PKCS12 \
+  -keystore "$HOME/.android-keys/tempo-famiglia-upload.jks" \
+  -alias tempo-famiglia-upload \
+  -keyalg RSA -keysize 2048 -validity 10000
+```
+
+> Conserva una copia di backup sicura della keystore e delle password fuori dal repo.
+
+### 2. Fornisci i parametri di firma a Gradle
+
+**Opzione A — Variabili d'ambiente (consigliata in CI/CD):**
+
+```bash
+export TEMPO_RELEASE_STORE_FILE="$HOME/.android-keys/tempo-famiglia-upload.jks"
+export TEMPO_RELEASE_STORE_PASSWORD="<password-store>"
+export TEMPO_RELEASE_KEY_ALIAS="tempo-famiglia-upload"
+export TEMPO_RELEASE_KEY_PASSWORD="<password-chiave>"
+```
+
+**Opzione B — `android/local.properties` (già in `.gitignore`, NON committare):**
+
+```properties
+release.storeFile=/percorso/assoluto/tempo-famiglia-upload.jks
+release.storePassword=<password-store>
+release.keyAlias=tempo-famiglia-upload
+release.keyPassword=<password-chiave>
+```
+
+Le variabili d'ambiente hanno priorità su `android/local.properties`. Se i parametri mancano (o il file keystore non esiste), la build release resta non firmata senza errori di configurazione.
+
+### 3. Genera l'App Bundle (`.aab`)
+
+```bash
+cd android
+gradle testDebugUnitTest bundleRelease
+```
+
+L'artifact firmato verrà generato in:
+`android/app/build/outputs/bundle/release/app-release.aab`
+
+### 4. Caricamento su Google Play Console
+
+1. Crea l'app con package `it.mereu.tempofamiglia`.
+2. Attiva **Play App Signing** (Google custodisce la chiave di distribuzione; la tua keystore resta la chiave di upload).
+3. Carica `app-release.aab` in *Test interni* / *Produzione* (dalla v1.8: `versionCode 9`, `versionName 1.8`).
+4. Nella scheda dello store e nella guida utente indica chiaramente che per la sincronizzazione multi-dispositivo serve un server personale Tempo Famiglia HTTPS.

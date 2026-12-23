@@ -71,6 +71,9 @@ test('health endpoint returns Europe/Rome day without SMTP configuration', async
     const r = await req(ctx.baseUrl, 'GET', '/health');
     assert.equal(r.status, 200);
     assert.equal(r.json.ok, true);
+    assert.equal(r.json.app, 'tempo-famiglia');
+    assert.equal(typeof r.json.version, 'string');
+    assert.ok(r.json.version.length > 0);
     assert.equal(r.json.timeZone, 'Europe/Rome');
     assert.match(r.json.today, /^\d{4}-\d{2}-\d{2}$/);
   } finally {

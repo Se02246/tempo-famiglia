@@ -15,6 +15,7 @@ import it.mereu.tempofamiglia.domain.RemoteTotals
 import it.mereu.tempofamiglia.domain.SeedDefaults
 import it.mereu.tempofamiglia.domain.StatsEngine
 import it.mereu.tempofamiglia.domain.StatsReport
+import it.mereu.tempofamiglia.domain.UrlPolicy
 import it.mereu.tempofamiglia.domain.UsageAccumulator
 import it.mereu.tempofamiglia.domain.UsageDelta
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -84,8 +85,11 @@ class LocalStore(context: Context) {
         val today = currentRomeDayKey()
         val localRecords = StatsEngine.pruneRecords(loadLocalRecords(), today)
         val cachedStats = loadCachedStats()
-        val storedUrl = prefs.getString(KEY_SERVER_URL, "") ?: ""
-        val serverUrl = storedUrl.ifBlank { ServerDefaults.DEFAULT_SERVER_URL }
+        val rawStoredUrl = prefs.getString(KEY_SERVER_URL, "") ?: ""
+        val serverUrl = UrlPolicy.normalizeServerUrl(rawStoredUrl)
+        if (serverUrl.isNotBlank() && serverUrl != rawStoredUrl) {
+            prefs.edit().putString(KEY_SERVER_URL, serverUrl).apply()
+        }
         val familyId = prefs.getString(KEY_FAMILY_ID, "") ?: ""
         val token = readAndMigrateToken()
         val hasFamilyCode = readAndMigrateFamilyCode().isNotBlank()
@@ -233,9 +237,15 @@ class LocalStore(context: Context) {
     }
 
     fun setServerUrl(url: String) {
-        val cleaned = url.trim().trimEnd('/').ifBlank { ServerDefaults.DEFAULT_SERVER_URL }
+        val cleaned = UrlPolicy.normalizeServerUrl(url)
         synchronized(lock) {
-            prefs.edit().putString(KEY_SERVER_URL, cleaned).apply()
+            val editor = prefs.edit()
+            if (cleaned.isNotBlank()) {
+                editor.putString(KEY_SERVER_URL, cleaned)
+            } else {
+                editor.remove(KEY_SERVER_URL)
+            }
+            editor.apply()
             val paired = cleaned.isNotBlank() && readAndMigrateToken().isNotBlank()
             val cur = _state.value
             _state.value = cur.copy(
@@ -253,7 +263,8 @@ class LocalStore(context: Context) {
         deviceToken: String,
         familyCode: String = ""
     ) {
-        val cleanedUrl = serverUrl.trim().trimEnd('/').ifBlank { ServerDefaults.DEFAULT_SERVER_URL }
+        val cleanedUrl = UrlPolicy.normalizeServerUrl(serverUrl)
+        require(cleanedUrl.isNotBlank()) { "Indirizzo server mancante." }
         synchronized(lock) {
             val encryptedToken = TokenCrypto.encrypt(deviceToken)
             val encryptedCode = if (familyCode.isNotBlank()) TokenCrypto.encrypt(familyCode) else ""

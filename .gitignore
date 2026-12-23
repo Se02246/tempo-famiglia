@@ -6,8 +6,9 @@ android/app/build/
 android/build-manual/
 android/local.properties
 
-# Binari APK / firme
+# Binari APK / AAB / firme
 dist/*.apk
+dist/*.aab
 dist/*.idsig
 
 # Node / dati server
@@ -22,6 +23,7 @@ server/.env
 server/.env.*
 *.keystore
 *.jks
+*.p12
 
 # Log e file OS
 *.log

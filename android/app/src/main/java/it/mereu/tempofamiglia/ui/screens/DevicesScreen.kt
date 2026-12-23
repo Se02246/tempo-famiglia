@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import it.mereu.tempofamiglia.data.ApiResult
@@ -68,8 +69,12 @@ fun DevicesScreen(
     var revealedCode by remember { mutableStateOf<String?>(null) }
     var newCodeDialogValue by remember { mutableStateOf<String?>(null) }
     var showRegenerateConfirm by remember { mutableStateOf(false) }
-    var showAdvanced by remember { mutableStateOf(false) }
-    var advancedUrlInput by remember(snapshot.serverUrl) { mutableStateOf(snapshot.serverUrl) }
+    var editingServer by remember { mutableStateOf(false) }
+    var serverUrlInput by remember(snapshot.serverUrl) { mutableStateOf(snapshot.serverUrl) }
+    var verifiedServerUrl by remember { mutableStateOf<String?>(null) }
+    var checkingServer by remember { mutableStateOf(false) }
+    var healthOk by remember { mutableStateOf(false) }
+    var healthMessage by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var isErrorMsg by remember { mutableStateOf(false) }
@@ -78,6 +83,9 @@ fun DevicesScreen(
     var removeTarget by remember { mutableStateOf<DeviceInfo?>(null) }
 
     val timeFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.ITALY) }
+    val normalizedServerInput = UrlPolicy.normalizeServerUrl(serverUrlInput)
+    val serverInputError = if (serverUrlInput.isBlank()) null else UrlPolicy.validateServerUrl(normalizedServerInput)
+    val isEditorServerVerified = verifiedServerUrl != null && verifiedServerUrl == normalizedServerInput
 
     fun copyToClipboard(text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
@@ -135,6 +143,14 @@ fun DevicesScreen(
                     "Mai sincronizzato con il server."
                 }
                 Text(lastSyncText, fontSize = 12.sp, color = TempoColors.TextSecondary)
+                if (snapshot.isPaired && snapshot.serverUrl.isNotBlank()) {
+                    Text(
+                        "Server: ${snapshot.serverUrl}",
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = TempoColors.TextSecondary
+                    )
+                }
                 if (snapshot.syncStatus.lastError != null) {
                     Text(
                         "Stato connessione: ${snapshot.syncStatus.lastError}",
@@ -176,6 +192,213 @@ fun DevicesScreen(
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
                     ) { Text(if (busy) "Attendi…" else "Sincronizza") }
+                }
+            }
+        }
+
+        // Server di sincronizzazione
+        Text("Server di sincronizzazione", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        FamilyCard {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    ServerDefaults.SERVER_EXPLANATION_TEXT,
+                    fontSize = 12.sp,
+                    color = TempoColors.TextSecondary
+                )
+
+                if (snapshot.isPaired) {
+                    Text(
+                        "Server collegato",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = TempoColors.TextSecondary
+                    )
+                    Text(
+                        snapshot.serverUrl,
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TempoColors.TextPrimary
+                    )
+                    Text(
+                        "Per cambiare server, scollega prima questo dispositivo con «Esci da questo dispositivo».",
+                        fontSize = 12.sp,
+                        color = TempoColors.TextSecondary
+                    )
+                } else {
+                    if (!editingServer) {
+                        Text(
+                            if (snapshot.serverUrl.isNotBlank()) "Server impostato: ${snapshot.serverUrl}"
+                            else "Nessun server configurato",
+                            fontSize = 13.sp,
+                            fontFamily = if (snapshot.serverUrl.isNotBlank()) FontFamily.Monospace else FontFamily.Default,
+                            fontWeight = FontWeight.Medium,
+                            color = if (snapshot.serverUrl.isNotBlank()) TempoColors.TextPrimary else TempoColors.TextSecondary
+                        )
+                        if (healthMessage != null) {
+                            FamilyCard(
+                                containerColor = if (healthOk) TempoColors.SuccessContainer.copy(alpha = 0.8f)
+                                else TempoColors.DangerContainer.copy(alpha = 0.8f),
+                                borderColor = if (healthOk) TempoColors.Success.copy(alpha = 0.35f)
+                                else TempoColors.Danger.copy(alpha = 0.35f)
+                            ) {
+                                Text(
+                                    text = if (healthOk) "✓ $healthMessage" else healthMessage!!,
+                                    fontSize = 12.sp,
+                                    color = if (healthOk) TempoColors.Success else TempoColors.Danger,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    requirePin {
+                                        serverUrlInput = snapshot.serverUrl
+                                        verifiedServerUrl = null
+                                        healthOk = false
+                                        healthMessage = null
+                                        editingServer = true
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(if (snapshot.serverUrl.isNotBlank()) "Cambia server (PIN)" else "Configura server (PIN)")
+                            }
+                            if (snapshot.serverUrl.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val targetUrl = UrlPolicy.normalizeServerUrl(snapshot.serverUrl)
+                                        val vErr = UrlPolicy.validateServerUrl(targetUrl)
+                                        if (vErr != null) {
+                                            verifiedServerUrl = null
+                                            healthOk = false
+                                            healthMessage = vErr
+                                            return@OutlinedButton
+                                        }
+                                        checkingServer = true
+                                        healthMessage = null
+                                        scope.launch {
+                                            when (val r = repo.checkServerHealth(targetUrl)) {
+                                                is ApiResult.Ok -> {
+                                                    verifiedServerUrl = targetUrl
+                                                    healthOk = true
+                                                    healthMessage = UrlPolicy.formatHealthOkMessage(r.data.app, r.data.version)
+                                                }
+                                                is ApiResult.Err -> {
+                                                    verifiedServerUrl = null
+                                                    healthOk = false
+                                                    healthMessage = UrlPolicy.mapHealthErrorMessage(r.code, r.message)
+                                                }
+                                            }
+                                            checkingServer = false
+                                        }
+                                    },
+                                    enabled = !checkingServer && !busy
+                                ) {
+                                    Text(if (checkingServer) "Verifica…" else "Verifica")
+                                }
+                            }
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = serverUrlInput,
+                            onValueChange = {
+                                serverUrlInput = it
+                                val nextNorm = UrlPolicy.normalizeServerUrl(it)
+                                if (nextNorm != verifiedServerUrl) {
+                                    healthOk = false
+                                    healthMessage = null
+                                }
+                            },
+                            label = { Text("Indirizzo del tuo server (HTTPS)") },
+                            placeholder = { Text(ServerDefaults.PLACEHOLDER_SERVER_URL) },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                autoCorrect = false
+                            ),
+                            isError = serverInputError != null,
+                            supportingText = {
+                                Text(serverInputError ?: "Esempio: ${ServerDefaults.PLACEHOLDER_SERVER_URL}")
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (healthMessage != null) {
+                            FamilyCard(
+                                containerColor = if (healthOk) TempoColors.SuccessContainer.copy(alpha = 0.8f)
+                                else TempoColors.DangerContainer.copy(alpha = 0.8f),
+                                borderColor = if (healthOk) TempoColors.Success.copy(alpha = 0.35f)
+                                else TempoColors.Danger.copy(alpha = 0.35f)
+                            ) {
+                                Text(
+                                    text = if (healthOk) "✓ $healthMessage" else healthMessage!!,
+                                    fontSize = 12.sp,
+                                    color = if (healthOk) TempoColors.Success else TempoColors.Danger,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val targetUrl = UrlPolicy.normalizeServerUrl(serverUrlInput)
+                                serverUrlInput = targetUrl
+                                val vErr = UrlPolicy.validateServerUrl(targetUrl)
+                                if (vErr != null) {
+                                    verifiedServerUrl = null
+                                    healthOk = false
+                                    healthMessage = vErr
+                                    return@OutlinedButton
+                                }
+                                checkingServer = true
+                                healthMessage = null
+                                scope.launch {
+                                    when (val r = repo.checkServerHealth(targetUrl)) {
+                                        is ApiResult.Ok -> {
+                                            verifiedServerUrl = targetUrl
+                                            healthOk = true
+                                            healthMessage = UrlPolicy.formatHealthOkMessage(r.data.app, r.data.version)
+                                        }
+                                        is ApiResult.Err -> {
+                                            verifiedServerUrl = null
+                                            healthOk = false
+                                            healthMessage = UrlPolicy.mapHealthErrorMessage(r.code, r.message)
+                                        }
+                                    }
+                                    checkingServer = false
+                                }
+                            },
+                            enabled = !checkingServer && !busy && serverUrlInput.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (checkingServer) "Verifica in corso…" else "Verifica server")
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    repo.store.setServerUrl(normalizedServerInput)
+                                    editingServer = false
+                                    isErrorMsg = false
+                                    message = "Server di sincronizzazione salvato."
+                                },
+                                enabled = isEditorServerVerified && !checkingServer,
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
+                            ) { Text("Salva server") }
+                            OutlinedButton(
+                                onClick = {
+                                    editingServer = false
+                                    serverUrlInput = snapshot.serverUrl
+                                    verifiedServerUrl = null
+                                    healthOk = false
+                                    healthMessage = null
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Annulla") }
+                        }
+                    }
                 }
             }
         }
@@ -273,8 +496,13 @@ fun DevicesScreen(
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = TempoColors.Danger)
                     ) { Text("Esci da questo dispositivo") }
                 } else {
+                    val hasServer = snapshot.serverUrl.isNotBlank()
                     Text(
-                        "Crea una nuova famiglia per sincronizzare categorie e limiti su tutti i dispositivi, oppure inserisci un codice famiglia esistente.",
+                        if (hasServer) {
+                            "Crea una nuova famiglia per sincronizzare categorie e limiti su tutti i dispositivi, oppure inserisci un codice famiglia esistente."
+                        } else {
+                            "Configura e verifica prima il tuo server nella sezione qui sopra."
+                        },
                         fontSize = 12.sp,
                         color = TempoColors.TextSecondary
                     )
@@ -284,7 +512,7 @@ fun DevicesScreen(
                                 busy = true
                                 isErrorMsg = false
                                 scope.launch {
-                                    when (val r = repo.createFamily(snapshot.deviceName)) {
+                                    when (val r = repo.createFamily(snapshot.serverUrl, snapshot.deviceName)) {
                                         is ApiResult.Ok -> {
                                             val formatted = AuthValidation.formatFamilyCode(r.data.familyCode) ?: r.data.familyCode
                                             newCodeDialogValue = formatted
@@ -300,7 +528,7 @@ fun DevicesScreen(
                                 }
                             }
                         },
-                        enabled = !busy,
+                        enabled = !busy && hasServer,
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
                     ) { Text(if (busy) "Creazione…" else "Crea una nuova famiglia") }
@@ -330,7 +558,7 @@ fun DevicesScreen(
                                 busy = true
                                 isErrorMsg = false
                                 scope.launch {
-                                    when (val r = repo.joinFamily(familyCodeInput, snapshot.deviceName)) {
+                                    when (val r = repo.joinFamily(snapshot.serverUrl, familyCodeInput, snapshot.deviceName)) {
                                         is ApiResult.Ok -> {
                                             familyCodeInput = ""
                                             revealedCode = null
@@ -346,7 +574,7 @@ fun DevicesScreen(
                                 }
                             }
                         },
-                        enabled = !busy,
+                        enabled = !busy && hasServer,
                         modifier = Modifier.fillMaxWidth()
                     ) { Text(if (busy) "Collegamento…" else "Collega con codice famiglia") }
                 }
@@ -412,71 +640,6 @@ fun DevicesScreen(
                                 Text(if (isSelf) "Scollega" else "Rimuovi")
                             }
                         }
-                    }
-                }
-            }
-        }
-
-        // Impostazioni avanzate (emergenza, dietro PIN)
-        FamilyCard(containerColor = TempoColors.SurfaceVariant) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            if (showAdvanced) showAdvanced = false
-                            else requirePin { showAdvanced = true }
-                        },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Impostazioni avanzate (emergenza)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    Text(
-                        if (showAdvanced) "Nascondi" else "Apri (PIN)",
-                        fontSize = 12.sp,
-                        color = TempoColors.Primary,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-                if (showAdvanced) {
-                    HorizontalDivider(color = TempoColors.Divider)
-                    Text(
-                        "L'app è già collegata automaticamente al server preconfigurato (${ServerDefaults.DEFAULT_SERVER_URL}). Modifica solo in caso di emergenza.",
-                        fontSize = 11.sp,
-                        color = TempoColors.TextSecondary
-                    )
-                    OutlinedTextField(
-                        value = advancedUrlInput,
-                        onValueChange = { advancedUrlInput = it },
-                        label = { Text("URL server HTTPS") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                val err = UrlPolicy.validateServerUrl(advancedUrlInput)
-                                if (err != null) {
-                                    isErrorMsg = true
-                                    message = err
-                                } else {
-                                    repo.store.setServerUrl(advancedUrlInput)
-                                    isErrorMsg = false
-                                    message = "URL server aggiornato."
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
-                        ) { Text("Salva URL") }
-                        OutlinedButton(
-                            onClick = {
-                                repo.resetServerUrlToDefault()
-                                advancedUrlInput = ServerDefaults.DEFAULT_SERVER_URL
-                                isErrorMsg = false
-                                message = "Ripristinato URL predefinito."
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Predefinito") }
                     }
                 }
             }
@@ -582,6 +745,10 @@ fun DevicesScreen(
                     onClick = {
                         showSignOutConfirm = false
                         revealedCode = null
+                        editingServer = false
+                        verifiedServerUrl = null
+                        healthOk = false
+                        healthMessage = null
                         busy = true
                         scope.launch {
                             repo.signOutCurrentDevice()

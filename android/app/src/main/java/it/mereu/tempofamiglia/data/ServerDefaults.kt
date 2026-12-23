@@ -1,9 +1,11 @@
 package it.mereu.tempofamiglia.data
 
 /**
- * Unico punto di configurazione dell'URL server predefinito nell'app.
- * Cambiare questa riga prima del build definitivo se il sottodominio differisce.
+ * Costanti di UI/esempio per il server personale di sincronizzazione.
+ * Nessun server predefinito è impostato nel codice: ogni famiglia inserisce il proprio.
  */
 object ServerDefaults {
-    const val DEFAULT_SERVER_URL: String = "https://tempo.ordermaster.it"
+    const val PLACEHOLDER_SERVER_URL: String = "https://tempo.tuodominio.it"
+    const val SERVER_EXPLANATION_TEXT: String =
+        "Serve un server Tempo Famiglia tuo: è lui che sincronizza i dispositivi. Stesso server e stesso codice famiglia su tutti i dispositivi."
 }
