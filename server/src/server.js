@@ -15,6 +15,7 @@ import {
 } from './store.js';
 import { STATS_RETENTION_DAYS, computeDayTotals, computeHistory7Days, computeRangeStats } from './limits.js';
 import { TIME_ZONE, clampDeltaDayKey, getRomeDayKey } from './time.js';
+import { renderPrivacyHtml } from './privacy.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_DELTA_BATCH = 500;
@@ -53,6 +54,22 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
     ...extraHeaders,
   });
   res.end(body);
+}
+
+function sendHtml(res, statusCode, html, { headOnly = false, extraHeaders = {} } = {}) {
+  res.writeHead(statusCode, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': Buffer.byteLength(html),
+    'Cache-Control': 'public, max-age=300',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+    ...extraHeaders,
+  });
+  if (headOnly) {
+    res.end();
+    return;
+  }
+  res.end(html);
 }
 
 function readJsonBody(req) {
@@ -452,6 +469,12 @@ export function createAppServer({
           today: todayKey,
           serverTimeMs: nowMs,
         });
+        return;
+      }
+
+      // GET /privacy (pagina pubblica HTML per Google Play Console)
+      if ((method === 'GET' || method === 'HEAD') && (pathname === '/privacy' || pathname === '/privacy/')) {
+        sendHtml(res, 200, renderPrivacyHtml(), { headOnly: method === 'HEAD' });
         return;
       }
 

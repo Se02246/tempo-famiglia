@@ -76,12 +76,13 @@ Metti poi davanti un reverse proxy HTTPS (es. Caddy, Nginx o Traefik) che inoltr
 ## Verifiche post-deploy
 
 1. Controlla `GET https://tempo.tuodominio.it/health` → deve restituire `200` con `"ok": true`, `"app": "tempo-famiglia"` e `"version"`.
-2. Verifica `POST https://tempo.tuodominio.it/api/families` → deve restituire `403`.
-3. Verifica `POST https://tempo.tuodominio.it/api/auth/request-code` → deve restituire `410`.
-4. Installa l'app **v1.8** **nel solo profilo secondario della bambina** sul primo dispositivo.
-5. In onboarding inserisci `https://tempo.tuodominio.it`, premi **Verifica server** (esito atteso: `Server raggiungibile (tempo-famiglia v...)`), poi scegli **Crea una nuova famiglia** e conserva il codice `TF-XXXX-XXXX-XXXX` mostrato.
-6. Sul secondo dispositivo inserisci lo **stesso** indirizzo server, verifica `/health`, scegli **Collega con codice famiglia** e verifica la condivisione di categorie e minuti.
-7. Fai un riavvio/redeploy del container e verifica che i dati in `/data/state.json` persistano intatti.
+2. Controlla `GET https://tempo.tuodominio.it/privacy` → deve restituire `200` (`text/html; charset=utf-8`) con la privacy policy pubblica.
+3. Verifica `POST https://tempo.tuodominio.it/api/families` → deve restituire `403`.
+4. Verifica `POST https://tempo.tuodominio.it/api/auth/request-code` → deve restituire `410`.
+5. Installa l'app **v1.8** **nel solo profilo secondario della bambina** sul primo dispositivo.
+6. In onboarding inserisci `https://tempo.tuodominio.it`, premi **Verifica server** (esito atteso: `Server raggiungibile (tempo-famiglia v...)`), poi scegli **Crea una nuova famiglia** e conserva il codice `TF-XXXX-XXXX-XXXX` mostrato.
+7. Sul secondo dispositivo inserisci lo **stesso** indirizzo server, verifica `/health`, scegli **Collega con codice famiglia** e verifica la condivisione di categorie e minuti.
+8. Fai un riavvio/redeploy del container e verifica che i dati in `/data/state.json` persistano intatti.
 
 ---
 
@@ -140,3 +141,4 @@ L'artifact firmato verrà generato in:
 2. Attiva **Play App Signing** (Google custodisce la chiave di distribuzione; la tua keystore resta la chiave di upload).
 3. Carica `app-release.aab` in *Test interni* / *Produzione* (dalla v1.8: `versionCode 9`, `versionName 1.8`).
 4. Nella scheda dello store e nella guida utente indica chiaramente che per la sincronizzazione multi-dispositivo serve un server personale Tempo Famiglia HTTPS.
+5. Come URL **Norme sulla privacy** in Google Play Console indica `https://<tuo-dominio>/privacy` (es. `https://tempo.tuodominio.it/privacy`), esposto direttamente dal server (`GET /privacy`). Prima della pubblicazione sostituisci il segnaposto `privacy@tuodominio.it` in [`server/src/privacy.js`](server/src/privacy.js) con il tuo indirizzo email reale.

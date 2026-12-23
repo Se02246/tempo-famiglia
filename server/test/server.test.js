@@ -747,3 +747,87 @@ test('stats endpoint returns 7/30 day breakdowns, preserves recorded categoryId,
     await ctx.close();
   }
 });
+
+test('GET /privacy returns public self-contained Italian HTML with all required sections', async () => {
+  const ctx = await startServer();
+  try {
+    const res = await fetch(`${ctx.baseUrl}/privacy`);
+    assert.equal(res.status, 200);
+    const contentType = res.headers.get('content-type') || '';
+    assert.match(contentType, /text\/html/i);
+    assert.match(contentType, /charset=utf-8/i);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(res.headers.get('content-security-policy') || '', /default-src 'none'/);
+
+    const html = await res.text();
+    assert.match(html, /^<!DOCTYPE html>/i);
+    assert.match(html, /<html lang="it">/i);
+
+    // No external resources
+    assert.equal(/<script\b/i.test(html), false, 'Privacy page must not include scripts');
+    assert.equal(/<link\b/i.test(html), false, 'Privacy page must not include external link tags');
+    assert.equal(/src\s*=\s*["']https?:/i.test(html), false, 'Privacy page must not load external src resources');
+    assert.equal(/href\s*=\s*["']https?:/i.test(html), false, 'Privacy page must not include external href resources');
+    assert.equal(/url\(\s*["']?https?:/i.test(html), false, 'Privacy page must not load external CSS url() resources');
+
+    // Key sections and truthful content
+    const lower = html.toLowerCase();
+    const expectedSnippets = [
+      'informativa sulla privacy',
+      'tempo famiglia',
+      'ultimo aggiornamento',
+      'titolare del trattamento',
+      'nessun server centrale',
+      'codice famiglia',
+      'solo come hash',
+      'identificativo pseudonimo',
+      'nomi pacchetto',
+      'categoria',
+      'minuti di utilizzo',
+      'configurazione',
+      'booleani',
+      'nessun contenuto',
+      'nessuna posizione',
+      'audio o video',
+      'profilo primario',
+      'pin genitore',
+      'android keystore',
+      'registro locale',
+      'statistiche di utilizzo',
+      'sovrapposizione',
+      'notifiche',
+      'servizio in primo piano',
+      'avvio automatico',
+      'batteria senza restrizioni',
+      'nessuna pubblicità',
+      'nessuna analitica di terze parti',
+      'nessuna vendita o condivisione',
+      '90 giorni',
+      'cancellazione automatica',
+      'disinstallazione',
+      'privacy@tuodominio.it',
+    ];
+    for (const snippet of expectedSnippets) {
+      assert.ok(lower.includes(snippet), `Missing expected privacy content: "${snippet}"`);
+    }
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('GET /privacy/ and HEAD /privacy return 200 text/html', async () => {
+  const ctx = await startServer();
+  try {
+    const slashRes = await fetch(`${ctx.baseUrl}/privacy/`);
+    assert.equal(slashRes.status, 200);
+    assert.match(slashRes.headers.get('content-type') || '', /text\/html/i);
+    assert.ok((await slashRes.text()).includes('Tempo Famiglia'));
+
+    const headRes = await fetch(`${ctx.baseUrl}/privacy`, { method: 'HEAD' });
+    assert.equal(headRes.status, 200);
+    assert.match(headRes.headers.get('content-type') || '', /text\/html/i);
+    assert.equal(await headRes.text(), '');
+  } finally {
+    await ctx.close();
+  }
+});

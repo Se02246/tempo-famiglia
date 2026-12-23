@@ -24,7 +24,8 @@ Tempo Famiglia è progettata per essere pubblicabile sul Play Store senza includ
 2. Esponi il servizio su un **dominio HTTPS** valido (es. `https://tempo.tuodominio.it` con certificato Let's Encrypt).
 3. Monta un **volume persistente su `/data`** per conservare `state.json`.
 4. Verifica `GET https://tempo.tuodominio.it/health` → deve rispondere `200 OK` con `"ok": true`, `"app": "tempo-famiglia"` e `"version"`.
-5. Inserisci quell'URL nell'app su tutti i dispositivi della famiglia e usa lo stesso codice famiglia.
+5. Verifica `GET https://tempo.tuodominio.it/privacy` → è la pagina pubblica della **privacy policy** (`text/html`, senza risorse esterne) da indicare in Google Play Console sul proprio dominio (prima di pubblicare personalizza il segnaposto `privacy@tuodominio.it` in [`server/src/privacy.js`](server/src/privacy.js)).
+6. Inserisci l'URL del server nell'app su tutti i dispositivi della famiglia e usa lo stesso codice famiglia.
 
 Per la guida completa (Coolify, Docker, verifiche post-deploy e firma AAB per Google Play Store) consulta [`DEPLOY.md`](DEPLOY.md).
 
@@ -126,7 +127,7 @@ Google Family Link offre limiti giornalieri **per dispositivo** e limiti per sin
 - **Token dispositivo cifrato:** salvato con **Android Keystore** (`AES/GCM/NoPadding`, chiave non esportabile); lato server viene salvato **solo l'hash SHA-256**.
 - **Anti brute-force sul PIN genitore:** dopo 5 errori consecutivi scatta un blocco temporaneo di 30s, che raddoppia fino a max 15 minuti (persistito, mostrato in app e nell'overlay).
 - **Permessi minimi:** niente `AccessibilityService`, niente `Device Admin`, niente `QUERY_ALL_PACKAGES` (usa `<queries>` `ACTION_MAIN` + `CATEGORY_LAUNCHER`).
-- **Privacy:** raccoglie ed invia solo `packageName`, categoria, secondi/minuti di utilizzo, ID dispositivo pseudonimo e stato booleano dei 4 permessi essenziali. Zero contenuti dello schermo, zero posizione, zero dati del profilo primario.
+- **Privacy:** raccoglie ed invia solo `packageName`, categoria, secondi/minuti di utilizzo, ID dispositivo pseudonimo e stato booleano dei 4 permessi essenziali. Zero contenuti dello schermo, zero posizione, zero dati del profilo primario. Il server espone inoltre la pagina pubblica `GET /privacy` (`https://<tuo-dominio>/privacy`), da indicare come URL delle norme sulla privacy su Google Play Console dopo aver personalizzato `privacy@tuodominio.it` in [`server/src/privacy.js`](server/src/privacy.js).
 - **Esenzioni orario di riposo:** durante il downtime vengono bloccate tutte le app **tranne** sistema/emergenze/Impostazioni, Google Family Link (`com.google.android.apps.kids.*`) e le categorie esentate manualmente.
 
 ---
