@@ -11,7 +11,7 @@ import {
   normalizeEmail,
   verifyOtpHash,
 } from './store.js';
-import { createSmtpMailer } from './mailer.js';
+import { createSmtpMailer, formatSmtpErrorForLog } from './mailer.js';
 import { STATS_RETENTION_DAYS, computeDayTotals, computeHistory7Days, computeRangeStats } from './limits.js';
 import { TIME_ZONE, clampDeltaDayKey, getRomeDayKey } from './time.js';
 
@@ -495,10 +495,10 @@ export function createAppServer({
             ttlMinutes: Math.max(1, Math.round(otpTtlMs / 60_000)),
             purpose: 'login',
           });
-        } catch {
+        } catch (err) {
           delete store.state.authCodes[`login:${email}`];
           store.save();
-          console.error('[auth] Errore durante l\'invio SMTP del codice.');
+          console.error(formatSmtpErrorForLog("[auth] Errore durante l'invio SMTP del codice", err, [email, code]));
           sendJson(res, 503, { error: 'Invio email temporaneamente non disponibile. Riprova più tardi.' });
           return;
         }
@@ -707,10 +707,10 @@ export function createAppServer({
             ttlMinutes: Math.max(1, Math.round(otpTtlMs / 60_000)),
             purpose: 'pin-reset',
           });
-        } catch {
+        } catch (err) {
           delete store.state.authCodes[resetKey];
           store.save();
-          console.error('[pin-reset] Errore durante l\'invio SMTP del codice reset PIN.');
+          console.error(formatSmtpErrorForLog("[pin-reset] Errore durante l'invio SMTP del codice reset PIN", err, [email, code]));
           sendJson(res, 503, { error: 'Invio email temporaneamente non disponibile. Riprova più tardi.' });
           return;
         }

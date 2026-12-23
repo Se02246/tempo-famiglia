@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createAppServer } from '../src/server.js';
+import { SmtpError } from '../src/mailer.js';
 import { getRomeDayKey } from '../src/time.js';
 
 function makeTempDir() {
@@ -666,6 +667,75 @@ test('stats endpoint returns 7/30 day breakdowns, preserves recorded categoryId,
     assert.equal(s30.json.byCategory.giochi.totalSeconds, 1800);
     assert.equal(s30.json.byCategory.film.totalSeconds, 1200);
   } finally {
+    await ctx.close();
+  }
+});
+
+test('SMTP failures log safe phase and smtpCode without leaking email, OTP, password, or AUTH payload', async () => {
+  const email = 'segreto.genitore@esempio.it';
+  const password = 'VerySecretPassword!42';
+  const authPayload = Buffer.from(`\0${email}\0${password}`, 'utf8').toString('base64');
+  let capturedCode = null;
+  let failWith = null;
+
+  const mailer = {
+    isConfigured: () => true,
+    async sendOtpEmail({ code }) {
+      capturedCode = code;
+      if (failWith) {
+        throw failWith(code);
+      }
+    },
+  };
+
+  const ctx = await startServer({ mailTransport: mailer, authIpRateLimitMax: 20, authEmailRateLimitMax: 20 });
+  const logs = [];
+  const origError = console.error;
+  console.error = (...args) => logs.push(args.map(String).join(' '));
+
+  try {
+    // Success first to obtain a valid token for pin-reset
+    const login = await req(ctx.baseUrl, 'POST', '/api/auth/request-code', { body: { email } });
+    assert.equal(login.status, 200);
+    const verified = await req(ctx.baseUrl, 'POST', '/api/auth/verify-code', {
+      body: { email, code: capturedCode, deviceId: 'dev-log-test', deviceName: 'Test' },
+    });
+    assert.equal(verified.status, 200);
+    const token = verified.json.deviceToken;
+
+    // Login OTP failure
+    failWith = (code) =>
+      new SmtpError(`535 failed for ${email} otp=${code} pass=${password} AUTH PLAIN ${authPayload}`, {
+        phase: 'auth-login',
+        smtpCode: 535,
+      });
+    const rAuth = await req(ctx.baseUrl, 'POST', '/api/auth/request-code', { body: { email } });
+    assert.equal(rAuth.status, 503);
+    const authOtp = capturedCode;
+    assert.equal(JSON.stringify(rAuth.json).includes('535'), false);
+
+    // PIN reset OTP failure
+    failWith = (code) =>
+      new SmtpError(`421 temporary failure ${email} otp=${code} AUTH PLAIN ${authPayload}`, {
+        phase: 'rcpt',
+        smtpCode: 421,
+      });
+    const rPin = await req(ctx.baseUrl, 'POST', '/api/auth/pin-reset/request-code', { token });
+    assert.equal(rPin.status, 503);
+    const pinOtp = capturedCode;
+    assert.equal(JSON.stringify(rPin.json).includes('421'), false);
+
+    assert.equal(logs.length, 2);
+    assert.match(logs[0], /\[auth\].*\[phase=auth-login smtpCode=535\]/);
+    assert.match(logs[1], /\[pin-reset\].*\[phase=rcpt smtpCode=421\]/);
+
+    const combined = logs.join('\n');
+    assert.equal(combined.includes(email), false, 'Must not log full email');
+    assert.equal(combined.includes(authOtp), false, 'Must not log login OTP');
+    assert.equal(combined.includes(pinOtp), false, 'Must not log pin-reset OTP');
+    assert.equal(combined.includes(authPayload), false, 'Must not log AUTH payload');
+  } finally {
+    console.error = origError;
     await ctx.close();
   }
 });
