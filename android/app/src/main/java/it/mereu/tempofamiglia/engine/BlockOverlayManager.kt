@@ -1,6 +1,7 @@
 package it.mereu.tempofamiglia.engine
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -146,16 +147,24 @@ class BlockOverlayManager(
         }
 
     private fun buildView(decision: BlockDecision): View {
-        val blue = Color.parseColor("#1A73E8")
-        val blueLight = Color.parseColor("#E8F0FE")
-        val textPrimary = Color.parseColor("#202124")
-        val textSecondary = Color.parseColor("#5F6368")
-        val surface = Color.parseColor("#F8F9FA")
-        val border = Color.parseColor("#DADCE0")
-        val red = Color.parseColor("#D93025")
+        val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val primary = if (isDark) Color.parseColor("#FFA8C7FA") else Color.parseColor("#FF1A73E8")
+        val onPrimary = if (isDark) Color.parseColor("#FF062E6F") else Color.WHITE
+        val primaryContainer = if (isDark) Color.parseColor("#FF0842A0") else Color.parseColor("#FFD3E3FD")
+        val onPrimaryContainer = if (isDark) Color.parseColor("#FFD3E3FD") else Color.parseColor("#FF041E49")
+        val cardSurface = if (isDark) Color.parseColor("#FF191C20") else Color.parseColor("#FFF6F8FC")
+        val surfaceHigh = if (isDark) Color.parseColor("#FF282A2F") else Color.parseColor("#FFE9EEF6")
+        val inputSurface = if (isDark) Color.parseColor("#FF111318") else Color.WHITE
+        val textPrimary = if (isDark) Color.parseColor("#FFE2E2E9") else Color.parseColor("#FF1A1C1E")
+        val textSecondary = if (isDark) Color.parseColor("#FFC4C6D0") else Color.parseColor("#FF44474F")
+        val outlineVariant = if (isDark) Color.parseColor("#FF44474F") else Color.parseColor("#FFC4C6D0")
+        val errorColor = if (isDark) Color.parseColor("#FFF2B8B5") else Color.parseColor("#FFB3261E")
+        val scrim = if (isDark) Color.parseColor("#E60C0E13") else Color.parseColor("#F2FDFBFF")
+        val mediumTypeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
 
         val root = ScrollView(context).apply {
-            setBackgroundColor(Color.parseColor("#F2FFFFFF"))
+            setBackgroundColor(scrim)
             isFillViewport = true
         }
 
@@ -168,9 +177,9 @@ class BlockOverlayManager(
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = roundedBg(Color.WHITE, 28, border, 1)
+            background = roundedBg(cardSurface, 28, outlineVariant, 1)
             setPadding(dp(24), dp(28), dp(24), dp(24))
-            elevation = dp(6).toFloat()
+            elevation = dp(4).toFloat()
         }
 
         val badge = TextView(context).apply {
@@ -182,10 +191,10 @@ class BlockOverlayManager(
                 BlockReason.APP_LIMIT -> "LIMITE APP"
                 BlockReason.NONE -> "PAUSA"
             }
-            setTextColor(blue)
+            setTextColor(onPrimaryContainer)
             textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            background = roundedBg(blueLight, 99)
+            typeface = mediumTypeface
+            background = roundedBg(primaryContainer, 99)
             setPadding(dp(14), dp(6), dp(14), dp(6))
         }
         card.addView(badge)
@@ -195,7 +204,7 @@ class BlockOverlayManager(
             setTextColor(textPrimary)
             textSize = 24f
             gravity = Gravity.CENTER
-            setTypeface(null, Typeface.BOLD)
+            typeface = mediumTypeface
             setPadding(0, dp(16), 0, dp(8))
         }
         card.addView(title)
@@ -215,13 +224,13 @@ class BlockOverlayManager(
                 setTextColor(textPrimary)
                 textSize = 14f
                 gravity = Gravity.CENTER
-                setTypeface(null, Typeface.BOLD)
-                background = roundedBg(surface, 14)
+                typeface = mediumTypeface
+                background = roundedBg(surfaceHigh, 16)
                 setPadding(dp(16), dp(12), dp(16), dp(12))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(18) }
+                ).apply { topMargin = dp(20) }
             }
             card.addView(statsBox)
         }
@@ -229,10 +238,10 @@ class BlockOverlayManager(
         val homeBtn = Button(context).apply {
             text = "Torna alla Home"
             isAllCaps = false
-            setTextColor(Color.WHITE)
+            setTextColor(onPrimary)
             textSize = 15f
-            setTypeface(null, Typeface.BOLD)
-            background = roundedBg(blue, 24)
+            typeface = mediumTypeface
+            background = roundedBg(primary, 24)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(48)
@@ -251,7 +260,7 @@ class BlockOverlayManager(
             val extraSection = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
-                background = roundedBg(surface, 18, border, 1)
+                background = roundedBg(surfaceHigh, 16, outlineVariant, 1)
                 setPadding(dp(16), dp(16), dp(16), dp(16))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -263,7 +272,7 @@ class BlockOverlayManager(
                 text = "Inserisci il PIN genitore per aggiungere tempo extra:"
                 setTextColor(textPrimary)
                 textSize = 13f
-                setTypeface(null, Typeface.BOLD)
+                typeface = mediumTypeface
             }
             extraSection.addView(pinLabel)
 
@@ -271,18 +280,20 @@ class BlockOverlayManager(
                 hint = "PIN (4–6 cifre)"
                 inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
                 transformationMethod = PasswordTransformationMethod.getInstance()
-                background = roundedBg(Color.WHITE, 12, border, 1)
-                setPadding(dp(14), dp(10), dp(14), dp(10))
+                background = roundedBg(inputSurface, 12, outlineVariant, 1)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
                 setTextColor(textPrimary)
+                setHintTextColor(textSecondary)
+                minHeight = dp(48)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(10) }
+                ).apply { topMargin = dp(12) }
             }
             extraSection.addView(pinInput)
 
             val errorText = TextView(context).apply {
-                setTextColor(red)
+                setTextColor(errorColor)
                 textSize = 12f
                 visibility = View.GONE
                 setPadding(0, dp(6), 0, 0)
@@ -292,9 +303,11 @@ class BlockOverlayManager(
             val customMinutesInput = EditText(context).apply {
                 hint = "Minuti personalizzati (es. 20)"
                 inputType = InputType.TYPE_CLASS_NUMBER
-                background = roundedBg(Color.WHITE, 12, border, 1)
-                setPadding(dp(14), dp(8), dp(14), dp(8))
+                background = roundedBg(inputSurface, 12, outlineVariant, 1)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
                 setTextColor(textPrimary)
+                setHintTextColor(textSecondary)
+                minHeight = dp(48)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -343,17 +356,17 @@ class BlockOverlayManager(
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(10) }
+                ).apply { topMargin = dp(12) }
             }
 
             listOf(15, 30).forEachIndexed { idx, mins ->
                 val b = Button(context).apply {
                     text = "+$mins min"
                     isAllCaps = false
-                    setTextColor(blue)
-                    setTypeface(null, Typeface.BOLD)
-                    background = roundedBg(blueLight, 16)
-                    layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                    setTextColor(onPrimaryContainer)
+                    typeface = mediumTypeface
+                    background = roundedBg(primaryContainer, 24)
+                    layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                         if (idx > 0) leftMargin = dp(8)
                     }
                     setOnClickListener { tryGrant(mins) }
@@ -366,12 +379,13 @@ class BlockOverlayManager(
             val customBtn = Button(context).apply {
                 text = "Concedi minuti personalizzati"
                 isAllCaps = false
-                setTextColor(Color.WHITE)
-                background = roundedBg(blue, 16)
+                setTextColor(onPrimary)
+                typeface = mediumTypeface
+                background = roundedBg(primary, 24)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(42)
-                ).apply { topMargin = dp(8) }
+                    dp(48)
+                ).apply { topMargin = dp(10) }
                 setOnClickListener {
                     val m = customMinutesInput.text?.toString()?.trim()?.toIntOrNull() ?: 0
                     tryGrant(m)
@@ -382,13 +396,13 @@ class BlockOverlayManager(
             val toggleExtraBtn = Button(context).apply {
                 text = "Tempo extra (PIN genitore)"
                 isAllCaps = false
-                setTextColor(blue)
+                setTextColor(onPrimaryContainer)
                 textSize = 14f
-                setTypeface(null, Typeface.BOLD)
-                background = roundedBg(blueLight, 24)
+                typeface = mediumTypeface
+                background = roundedBg(primaryContainer, 24)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(46)
+                    dp(48)
                 ).apply { topMargin = dp(10) }
                 setOnClickListener {
                     extraSection.visibility =

@@ -6,7 +6,6 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.view.View
 import android.widget.RemoteViews
 import it.mereu.tempofamiglia.MainActivity
@@ -68,9 +67,9 @@ class TempoWidgetProvider : AppWidgetProvider() {
                 views.setTextViewText(R.id.widget_title, model.headerTitle)
                 views.setTextViewText(R.id.widget_status, model.statusLabel)
                 val statusColor = when (model.statusLabel) {
-                    "Sincronizzato" -> Color.parseColor("#1E8E3E")
-                    "Offline" -> Color.parseColor("#E37400")
-                    else -> Color.parseColor("#1A73E8")
+                    "Sincronizzato" -> context.getColor(R.color.widget_status_ok)
+                    "Offline" -> context.getColor(R.color.widget_status_warn)
+                    else -> context.getColor(R.color.widget_accent)
                 }
                 views.setTextColor(R.id.widget_status, statusColor)
 
@@ -89,9 +88,9 @@ class TempoWidgetProvider : AppWidgetProvider() {
                         views.setTextViewText(ids.time, row.timeLabel)
                         views.setProgressBar(ids.bar, 100, row.progressPercent, false)
                         val timeColor = when {
-                            row.isBlocked -> Color.parseColor("#D93025")
-                            row.isWarning -> Color.parseColor("#E37400")
-                            else -> Color.parseColor("#5F6368")
+                            row.isBlocked -> context.getColor(R.color.widget_status_error)
+                            row.isWarning -> context.getColor(R.color.widget_status_warn)
+                            else -> context.getColor(R.color.widget_text_secondary)
                         }
                         views.setTextColor(ids.time, timeColor)
                     } else {

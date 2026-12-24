@@ -5,7 +5,7 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:padding="16dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -19,37 +19,37 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
             android:maxLines="1"
             android:text="Tempo Famiglia"
-            android:textColor="#FF202124"
-            android:textSize="15sp"
-            android:textStyle="bold" />
+            android:textColor="@color/widget_title"
+            android:textSize="16sp" />
 
         <TextView
             android:id="@+id/widget_status"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/widget_badge_bg"
-            android:paddingLeft="8dp"
-            android:paddingTop="2dp"
-            android:paddingRight="8dp"
-            android:paddingBottom="2dp"
+            android:fontFamily="sans-serif-medium"
+            android:paddingLeft="10dp"
+            android:paddingTop="3dp"
+            android:paddingRight="10dp"
+            android:paddingBottom="3dp"
             android:text="Locale"
-            android:textColor="#FF1A73E8"
-            android:textSize="10sp"
-            android:textStyle="bold" />
+            android:textColor="@color/widget_accent"
+            android:textSize="11sp" />
     </LinearLayout>
 
     <TextView
         android:id="@+id/widget_limits"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
+        android:layout_marginTop="4dp"
         android:ellipsize="end"
         android:maxLines="1"
         android:text=""
-        android:textColor="#FF5F6368"
-        android:textSize="11sp"
+        android:textColor="@color/widget_text_secondary"
+        android:textSize="12sp"
         android:visibility="gone" />
 
     <!-- Riga categoria 1 -->
@@ -57,14 +57,14 @@
         android:id="@+id/widget_row_1"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:orientation="vertical"
         android:visibility="gone">
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
-            <TextView android:id="@+id/widget_row_1_name" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="#FF202124" android:textSize="12sp" android:textStyle="bold" />
-            <TextView android:id="@+id/widget_row_1_time" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#FF5F6368" android:textSize="11sp" />
+            <TextView android:id="@+id/widget_row_1_name" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:fontFamily="sans-serif-medium" android:maxLines="1" android:textColor="@color/widget_text_primary" android:textSize="12sp" />
+            <TextView android:id="@+id/widget_row_1_time" android:layout_width="wrap_content" android:layout_height="wrap_content" android:fontFamily="sans-serif-medium" android:textColor="@color/widget_text_secondary" android:textSize="11sp" />
         </LinearLayout>
-        <ProgressBar android:id="@+id/widget_row_1_bar" style="?android:attr/progressBarStyleHorizontal" android:layout_width="match_parent" android:layout_height="6dp" android:layout_marginTop="2dp" android:max="100" android:progress="0" android:progressDrawable="@drawable/widget_progress_bar" />
+        <ProgressBar android:id="@+id/widget_row_1_bar" style="?android:attr/progressBarStyleHorizontal" android:layout_width="match_parent" android:layout_height="8dp" android:layout_marginTop="4dp" android:max="100" android:progress="0" android:progressDrawable="@drawable/widget_progress_bar" />
     </LinearLayout>
 
     <!-- Riga categoria 2 -->
@@ -72,14 +72,14 @@
         android:id="@+id/widget_row_2"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:orientation="vertical"
         android:visibility="gone">
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
-            <TextView android:id="@+id/widget_row_2_name" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="#FF202124" android:textSize="12sp" android:textStyle="bold" />
-            <TextView android:id="@+id/widget_row_2_time" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#FF5F6368" android:textSize="11sp" />
+            <TextView android:id="@+id/widget_row_2_name" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:fontFamily="sans-serif-medium" android:maxLines="1" android:textColor="@color/widget_text_primary" android:textSize="12sp" />
+            <TextView android:id="@+id/widget_row_2_time" android:layout_width="wrap_content" android:layout_height="wrap_content" android:fontFamily="sans-serif-medium" android:textColor="@color/widget_text_secondary" android:textSize="11sp" />
         </LinearLayout>
-        <ProgressBar android:id="@+id/widget_row_2_bar" style="?android:attr/progressBarStyleHorizontal" android:layout_width="match_parent" android:layout_height="6dp" android:layout_marginTop="2dp" android:max="100" android:progress="0" android:progressDrawable="@drawable/widget_progress_bar" />
+        <ProgressBar android:id="@+id/widget_row_2_bar" style="?android:attr/progressBarStyleHorizontal" android:layout_width="match_parent" android:layout_height="8dp" android:layout_marginTop="4dp" android:max="100" android:progress="0" android:progressDrawable="@drawable/widget_progress_bar" />
     </LinearLayout>
 
     <!-- Riga categoria 3 -->
@@ -87,14 +87,14 @@
         android:id="@+id/widget_row_3"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:orientation="vertical"
         android:visibility="gone">
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
-            <TextView android:id="@+id/widget_row_3_name" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="#FF202124" android:textSize="12sp" android:textStyle="bold" />
-            <TextView android:id="@+id/widget_row_3_time" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#FF5F6368" android:textSize="11sp" />
+            <TextView android:id="@+id/widget_row_3_name" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:fontFamily="sans-serif-medium" android:maxLines="1" android:textColor="@color/widget_text_primary" android:textSize="12sp" />
+            <TextView android:id="@+id/widget_row_3_time" android:layout_width="wrap_content" android:layout_height="wrap_content" android:fontFamily="sans-serif-medium" android:textColor="@color/widget_text_secondary" android:textSize="11sp" />
         </LinearLayout>
-        <ProgressBar android:id="@+id/widget_row_3_bar" style="?android:attr/progressBarStyleHorizontal" android:layout_width="match_parent" android:layout_height="6dp" android:layout_marginTop="2dp" android:max="100" android:progress="0" android:progressDrawable="@drawable/widget_progress_bar" />
+        <ProgressBar android:id="@+id/widget_row_3_bar" style="?android:attr/progressBarStyleHorizontal" android:layout_width="match_parent" android:layout_height="8dp" android:layout_marginTop="4dp" android:max="100" android:progress="0" android:progressDrawable="@drawable/widget_progress_bar" />
     </LinearLayout>
 
     <!-- Riga categoria 4 -->
@@ -102,34 +102,35 @@
         android:id="@+id/widget_row_4"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:orientation="vertical"
         android:visibility="gone">
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
-            <TextView android:id="@+id/widget_row_4_name" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="#FF202124" android:textSize="12sp" android:textStyle="bold" />
-            <TextView android:id="@+id/widget_row_4_time" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#FF5F6368" android:textSize="11sp" />
+            <TextView android:id="@+id/widget_row_4_name" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:fontFamily="sans-serif-medium" android:maxLines="1" android:textColor="@color/widget_text_primary" android:textSize="12sp" />
+            <TextView android:id="@+id/widget_row_4_time" android:layout_width="wrap_content" android:layout_height="wrap_content" android:fontFamily="sans-serif-medium" android:textColor="@color/widget_text_secondary" android:textSize="11sp" />
         </LinearLayout>
-        <ProgressBar android:id="@+id/widget_row_4_bar" style="?android:attr/progressBarStyleHorizontal" android:layout_width="match_parent" android:layout_height="6dp" android:layout_marginTop="2dp" android:max="100" android:progress="0" android:progressDrawable="@drawable/widget_progress_bar" />
+        <ProgressBar android:id="@+id/widget_row_4_bar" style="?android:attr/progressBarStyleHorizontal" android:layout_width="match_parent" android:layout_height="8dp" android:layout_marginTop="4dp" android:max="100" android:progress="0" android:progressDrawable="@drawable/widget_progress_bar" />
     </LinearLayout>
 
     <TextView
         android:id="@+id/widget_overflow"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:textColor="#FF1A73E8"
-        android:textSize="10sp"
+        android:layout_marginTop="6dp"
+        android:fontFamily="sans-serif-medium"
+        android:textColor="@color/widget_accent"
+        android:textSize="11sp"
         android:visibility="gone" />
 
     <TextView
         android:id="@+id/widget_footer"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:ellipsize="end"
         android:maxLines="1"
         android:text="Aggiornato"
-        android:textColor="#FF80868B"
-        android:textSize="10sp" />
+        android:textColor="@color/widget_text_tertiary"
+        android:textSize="11sp" />
 
 </LinearLayout>

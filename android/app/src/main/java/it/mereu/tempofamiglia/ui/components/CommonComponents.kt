@@ -1,20 +1,24 @@
 package it.mereu.tempofamiglia.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,17 +27,33 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,8 +62,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +75,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -68,26 +88,29 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import it.mereu.tempofamiglia.data.ApiResult
 import it.mereu.tempofamiglia.domain.AuthValidation
-import it.mereu.tempofamiglia.domain.HistoryDay
 import it.mereu.tempofamiglia.domain.LimitEngine
 import it.mereu.tempofamiglia.domain.PermissionSnapshot
 import it.mereu.tempofamiglia.domain.PinCrypto
 import it.mereu.tempofamiglia.domain.PinLockoutPolicy
 import it.mereu.tempofamiglia.domain.PinVerifyResult
 import it.mereu.tempofamiglia.engine.PermissionHelper
-import it.mereu.tempofamiglia.ui.theme.TempoColors
+import it.mereu.tempofamiglia.ui.theme.TempoTheme
+import it.mereu.tempofamiglia.ui.theme.harmonizedCategoryContainer
 import it.mereu.tempofamiglia.ui.theme.parseHexColor
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.max
 
 @Composable
 fun ChildAvatar(name: String, colorHex: String, size: Dp = 44.dp) {
-    val bg = parseHexColor(colorHex, TempoColors.Primary)
+    val bg = parseHexColor(colorHex, MaterialTheme.colorScheme.primary)
     val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "B"
     Box(
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
-            .background(bg),
+            .background(bg)
+            .semantics { contentDescription = "Avatar di $name" },
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -213,12 +236,13 @@ fun CategoryGlyph(
 
 @Composable
 fun CategoryIconBadge(iconKey: String, colorHex: String, size: Dp = 42.dp) {
-    val accent = parseHexColor(colorHex, TempoColors.Primary)
+    val accent = parseHexColor(colorHex, MaterialTheme.colorScheme.primary)
+    val bg = harmonizedCategoryContainer(accent, TempoTheme.extended.isDark)
     Box(
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
-            .background(accent.copy(alpha = 0.13f)),
+            .background(bg),
         contentAlignment = Alignment.Center
     ) {
         CategoryGlyph(
@@ -234,57 +258,127 @@ fun AppIconImage(bitmap: Bitmap?, label: String, size: Dp = 40.dp) {
     if (bitmap != null) {
         Image(
             bitmap = bitmap.asImageBitmap(),
-            contentDescription = label,
+            contentDescription = "Icona di $label",
             modifier = Modifier
                 .size(size)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(MaterialTheme.shapes.medium)
         )
     } else {
         Box(
             modifier = Modifier
                 .size(size)
-                .clip(RoundedCornerShape(10.dp))
-                .background(TempoColors.SurfaceTint),
+                .clip(MaterialTheme.shapes.medium)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = label.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?",
-                fontWeight = FontWeight.Bold,
-                color = TempoColors.TextSecondary,
-                fontSize = 16.sp
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
 }
 
 @Composable
-fun FamilyCard(
+fun SurfaceCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = TempoColors.Surface,
-    borderColor: Color = TempoColors.Divider,
-    content: @Composable () -> Unit
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    content: @Composable ColumnScope.() -> Unit
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = containerColor),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = containerColor,
+            contentColor = contentColor
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        content = content
+    )
+}
+
+@Composable
+fun ElevatedHeroCard(
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    ElevatedCard(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraLarge,
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = containerColor,
+            contentColor = contentColor
+        ),
+        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
+        content = content
+    )
+}
+
+@Composable
+fun OutlinedSectionCard(
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    OutlinedCard(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = containerColor,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ),
         border = BorderStroke(1.dp, borderColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        content = content
+    )
+}
+
+@Composable
+fun SectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        content()
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        if (trailing != null) {
+            Spacer(Modifier.width(8.dp))
+            trailing()
+        }
     }
 }
 
 @Composable
-fun StatusPill(text: String, textColor: Color, backgroundColor: Color) {
+fun StatusBadge(
+    text: String,
+    textColor: Color,
+    backgroundColor: Color,
+    modifier: Modifier = Modifier
+) {
     Surface(
-        shape = RoundedCornerShape(99.dp),
-        color = backgroundColor
+        modifier = modifier,
+        shape = CircleShape,
+        color = backgroundColor,
+        contentColor = textColor
     ) {
         Text(
             text = text,
-            color = textColor,
-            fontSize = 11.sp,
+            style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             maxLines = 1,
@@ -300,45 +394,48 @@ fun UsageRing(
     accentColor: Color,
     centerTitle: String,
     centerSubtitle: String,
-    size: Dp = 156.dp
+    size: Dp = 176.dp
 ) {
-    val progress = when {
+    val rawProgress = when {
         limitSeconds == null -> if (usedSeconds > 0) 0.18f else 0f
         limitSeconds <= 0 -> 1f
         else -> (usedSeconds.toFloat() / limitSeconds.toFloat()).coerceIn(0f, 1f)
     }
-    Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
-            val strokePx = 14.dp.toPx()
-            drawArc(
-                color = TempoColors.SurfaceTint,
-                startAngle = -90f,
-                sweepAngle = 360f,
-                useCenter = false,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round)
-            )
-            if (progress > 0f) {
-                drawArc(
-                    color = accentColor,
-                    startAngle = -90f,
-                    sweepAngle = 360f * progress,
-                    useCenter = false,
-                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                )
-            }
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    val animatedProgress by animateFloatAsState(
+        targetValue = rawProgress,
+        animationSpec = tween(durationMillis = 450),
+        label = "usage_ring_progress"
+    )
+    Box(
+        modifier = Modifier
+            .size(size)
+            .semantics { contentDescription = "$centerTitle, $centerSubtitle" },
+        contentAlignment = Alignment.Center
+    ) {
+        CircularProgressIndicator(
+            progress = { animatedProgress },
+            modifier = Modifier.fillMaxSize(),
+            color = accentColor,
+            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            strokeWidth = 14.dp,
+            strokeCap = StrokeCap.Round
+        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 24.dp)
+        ) {
             Text(
                 text = centerTitle,
-                fontSize = 26.sp,
+                style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
-                color = TempoColors.TextPrimary
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
             )
             Spacer(Modifier.height(2.dp))
             Text(
                 text = centerSubtitle,
-                fontSize = 12.sp,
-                color = TempoColors.TextSecondary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
         }
@@ -348,70 +445,17 @@ fun UsageRing(
 @Composable
 fun HorizontalUsageBar(progress: Float, color: Color, height: Dp = 8.dp) {
     val clamped = progress.coerceIn(0f, 1f)
-    Box(
+    LinearProgressIndicator(
+        progress = { clamped },
         modifier = Modifier
             .fillMaxWidth()
             .height(height)
-            .clip(RoundedCornerShape(99.dp))
-            .background(TempoColors.SurfaceTint)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(clamped)
-                .height(height)
-                .clip(RoundedCornerShape(99.dp))
-                .background(color)
-        )
-    }
-}
-
-@Composable
-fun SevenDayBarChart(days: List<HistoryDay>, modifier: Modifier = Modifier) {
-    val maxSeconds = max(60 * 30, days.maxOfOrNull { it.totalSeconds } ?: 0)
-    Column(modifier = modifier.fillMaxWidth()) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(104.dp)
-                .padding(horizontal = 4.dp)
-        ) {
-            if (days.isEmpty()) return@Canvas
-            val count = days.size
-            val slotW = size.width / count
-            val barW = slotW * 0.48f
-            days.forEachIndexed { idx, day ->
-                val frac = (day.totalSeconds.toFloat() / maxSeconds.toFloat()).coerceIn(0.03f, 1f)
-                val barH = if (day.totalSeconds == 0) 4.dp.toPx() else size.height * frac
-                val x = idx * slotW + (slotW - barW) / 2f
-                val y = size.height - barH
-                val isToday = idx == days.lastIndex
-                drawRoundRect(
-                    color = if (isToday) TempoColors.Primary else TempoColors.Primary.copy(alpha = 0.28f),
-                    topLeft = Offset(x, y),
-                    size = Size(barW, barH),
-                    cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
-                )
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            days.forEach { day ->
-                val label = day.dayKey.takeLast(2)
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(label, fontSize = 11.sp, color = TempoColors.TextSecondary, fontWeight = FontWeight.Medium)
-                    Text(
-                        LimitEngine.formatDuration(day.totalSeconds),
-                        fontSize = 10.sp,
-                        color = TempoColors.TextTertiary,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-    }
+            .clip(CircleShape),
+        color = color,
+        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        strokeCap = StrokeCap.Round,
+        drawStopIndicator = {}
+    )
 }
 
 @Composable
@@ -423,12 +467,15 @@ fun PeriodBarChart(
     val maxSeconds = max(60 * 15, entries.maxOfOrNull { it.second } ?: 0)
     val showAllLabels = entries.size <= 10
     val labelStep = if (showAllLabels) 1 else (entries.size / 6).coerceAtLeast(1)
+    val primary = MaterialTheme.colorScheme.primary
+    val inactiveBar = MaterialTheme.colorScheme.surfaceContainerHighest
+    val activeHistoryBar = primary.copy(alpha = 0.42f)
 
     Column(modifier = modifier.fillMaxWidth()) {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(110.dp)
+                .height(116.dp)
                 .padding(horizontal = 4.dp)
         ) {
             if (entries.isEmpty()) return@Canvas
@@ -437,19 +484,23 @@ fun PeriodBarChart(
             val barW = (slotW * (if (showAllLabels) 0.52f else 0.72f)).coerceAtLeast(3.dp.toPx())
             entries.forEachIndexed { idx, (_, secs) ->
                 val frac = (secs.toFloat() / maxSeconds.toFloat()).coerceIn(0f, 1f)
-                val barH = if (secs <= 0) 3.dp.toPx() else (size.height * frac).coerceAtLeast(5.dp.toPx())
+                val barH = if (secs <= 0) 4.dp.toPx() else (size.height * frac).coerceAtLeast(6.dp.toPx())
                 val x = idx * slotW + (slotW - barW) / 2f
                 val y = size.height - barH
                 val isLast = highlightLast && idx == entries.lastIndex
                 drawRoundRect(
-                    color = if (isLast) TempoColors.Primary else TempoColors.Primary.copy(alpha = if (secs > 0) 0.38f else 0.14f),
+                    color = when {
+                        isLast -> primary
+                        secs > 0 -> activeHistoryBar
+                        else -> inactiveBar
+                    },
                     topLeft = Offset(x, y),
                     size = Size(barW, barH),
-                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                    cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
                 )
             }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             entries.forEachIndexed { idx, (label, secs) ->
                 val show = showAllLabels || idx == 0 || idx == entries.lastIndex || idx % labelStep == 0
@@ -458,17 +509,16 @@ fun PeriodBarChart(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        if (show) label else "",
-                        fontSize = 10.sp,
-                        color = TempoColors.TextSecondary,
-                        fontWeight = FontWeight.Medium,
+                        text = if (show) label else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
                     )
                     if (showAllLabels) {
                         Text(
-                            LimitEngine.formatDuration(secs),
-                            fontSize = 9.sp,
-                            color = TempoColors.TextTertiary,
+                            text = LimitEngine.formatDuration(secs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                             maxLines = 1
                         )
                     }
@@ -501,12 +551,16 @@ fun PinVerifyDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = TempoColors.Surface,
-        title = { Text(title, fontWeight = FontWeight.SemiBold) },
+        icon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
+        title = { Text(title) },
         text = {
-            Column {
-                Text(subtitle, fontSize = 14.sp, color = TempoColors.TextSecondary)
-                Spacer(Modifier.height(14.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(4.dp))
                 OutlinedTextField(
                     value = pin,
                     onValueChange = {
@@ -521,6 +575,7 @@ fun PinVerifyDialog(
                     singleLine = true,
                     enabled = lockoutSec <= 0,
                     isError = error != null || lockoutSec > 0,
+                    shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 )
                 val displayedError = if (lockoutSec > 0) {
@@ -529,18 +584,21 @@ fun PinVerifyDialog(
                     error
                 }
                 if (displayedError != null) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(displayedError, color = TempoColors.Danger, fontSize = 12.sp)
+                    Text(
+                        displayedError,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
                 if (onForgotPin != null) {
-                    Spacer(Modifier.height(6.dp))
                     TextButton(
                         onClick = {
                             onDismiss()
                             onForgotPin()
-                        }
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
-                        Text("PIN dimenticato?", fontSize = 13.sp, color = TempoColors.Primary)
+                        Text("PIN dimenticato?")
                     }
                 }
             }
@@ -561,8 +619,7 @@ fun PinVerifyDialog(
                         pin = ""
                     }
                 },
-                enabled = lockoutSec <= 0,
-                colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
+                enabled = lockoutSec <= 0
             ) {
                 Text("Sblocca")
             }
@@ -589,8 +646,8 @@ fun ForgotPinDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = TempoColors.Surface,
-        title = { Text("Recupera PIN genitore", fontWeight = FontWeight.SemiBold) },
+        icon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
+        title = { Text("Recupera PIN genitore") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -599,14 +656,14 @@ fun ForgotPinDialog(
                 if (!isPaired) {
                     Text(
                         "Il recupero del PIN è disponibile solo se hai collegato una famiglia con codice famiglia in Dispositivi. In modalità locale non esiste un bypass del PIN.",
-                        fontSize = 13.sp,
-                        color = TempoColors.TextSecondary
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
                     Text(
                         "Inserisci il codice famiglia per verificare la proprietà e impostare un nuovo PIN locale su questo dispositivo.",
-                        fontSize = 13.sp,
-                        color = TempoColors.TextSecondary
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     OutlinedTextField(
                         value = familyCode,
@@ -615,9 +672,10 @@ fun ForgotPinDialog(
                         placeholder = { Text("TF-XXXX-XXXX-XXXX") },
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Characters,
-                            autoCorrect = false
+                            autoCorrectEnabled = false
                         ),
                         singleLine = true,
+                        shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
@@ -627,6 +685,7 @@ fun ForgotPinDialog(
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         singleLine = true,
+                        shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
@@ -636,20 +695,22 @@ fun ForgotPinDialog(
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         singleLine = true,
+                        shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (error != null) {
-                        Text(error!!, color = TempoColors.Danger, fontSize = 12.sp)
+                        Text(
+                            error!!,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                 }
             }
         },
         confirmButton = {
             if (!isPaired) {
-                Button(
-                    onClick = onDismiss,
-                    colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
-                ) { Text("Ho capito") }
+                Button(onClick = onDismiss) { Text("Ho capito") }
             } else {
                 Button(
                     onClick = {
@@ -678,8 +739,7 @@ fun ForgotPinDialog(
                             }
                         }
                     },
-                    enabled = !busy,
-                    colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
+                    enabled = !busy
                 ) { Text(if (busy) "Verifica…" else "Imposta nuovo PIN") }
             }
         },
@@ -711,8 +771,8 @@ fun ChangePinDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = TempoColors.Surface,
-        title = { Text("Cambia PIN genitore", fontWeight = FontWeight.SemiBold) },
+        icon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
+        title = { Text("Cambia PIN genitore") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -723,6 +783,7 @@ fun ChangePinDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     singleLine = true,
                     enabled = lockoutSec <= 0,
+                    shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -733,6 +794,7 @@ fun ChangePinDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     singleLine = true,
                     enabled = lockoutSec <= 0,
+                    shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -743,6 +805,7 @@ fun ChangePinDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     singleLine = true,
                     enabled = lockoutSec <= 0,
+                    shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 )
                 val displayedError = if (lockoutSec > 0) {
@@ -751,7 +814,11 @@ fun ChangePinDialog(
                     error
                 }
                 if (displayedError != null) {
-                    Text(displayedError, color = TempoColors.Danger, fontSize = 12.sp)
+                    Text(
+                        displayedError,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
             }
         },
@@ -776,8 +843,7 @@ fun ChangePinDialog(
                         }
                     }
                 },
-                enabled = lockoutSec <= 0,
-                colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
+                enabled = lockoutSec <= 0
             ) {
                 Text("Salva PIN")
             }
@@ -788,65 +854,125 @@ fun ChangePinDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ExtraTimeDialog(
+fun ExtraTimeBottomSheet(
     targetName: String,
     onGrant: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var customMinutes by remember { mutableIntStateOf(20) }
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = TempoColors.Surface,
-        title = { Text("Tempo extra per $targetName", fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    "Vale solo per oggi (si azzera automaticamente a mezzanotte, fuso Europe/Rome).",
-                    fontSize = 13.sp,
-                    color = TempoColors.TextSecondary
+                    text = "Tempo extra per $targetName",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { onGrant(15); onDismiss() },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("+15 min") }
-                    OutlinedButton(
-                        onClick = { onGrant(30); onDismiss() },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("+30 min") }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Personalizzato", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(onClick = { if (customMinutes > 5) customMinutes -= 5 }) { Text("−") }
-                        Text(
-                            "$customMinutes m",
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            fontWeight = FontWeight.Bold
-                        )
-                        OutlinedButton(onClick = { if (customMinutes < 240) customMinutes += 5 }) { Text("+") }
+                Text(
+                    text = "Vale solo per oggi (si azzera automaticamente a mezzanotte, fuso Europe/Rome).",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(15, 30, 45).forEach { mins ->
+                    FilledTonalButton(
+                        onClick = {
+                            onGrant(mins)
+                            onDismiss()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        Text("+$mins min", maxLines = 1)
                     }
                 }
             }
-        },
-        confirmButton = {
+
+            SurfaceCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "Personalizzato",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            "$customMinutes min",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = customMinutes.toFloat(),
+                        onValueChange = { customMinutes = ((it / 5f).toInt() * 5).coerceIn(5, 240) },
+                        valueRange = 5f..240f
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        OutlinedButton(
+                            onClick = { if (customMinutes > 5) customMinutes -= 5 },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) { Text("−5 min") }
+                        OutlinedButton(
+                            onClick = { if (customMinutes < 240) customMinutes += 5 },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) { Text("+5 min") }
+                    }
+                }
+            }
+
             Button(
-                onClick = { onGrant(customMinutes); onDismiss() },
-                colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
+                onClick = {
+                    onGrant(customMinutes)
+                    onDismiss()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
             ) {
                 Text("Aggiungi +$customMinutes min")
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Chiudi") }
+
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .heightIn(min = 48.dp)
+            ) {
+                Text("Chiudi")
+            }
         }
-    )
+    }
 }
 
 @Composable
@@ -859,8 +985,8 @@ fun PermissionsChecklistDialog(
     val context = LocalContext.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = TempoColors.Surface,
-        title = { Text("Permessi e protezione", fontWeight = FontWeight.SemiBold) },
+        icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
+        title = { Text("Permessi e protezione") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -868,8 +994,8 @@ fun PermissionsChecklistDialog(
             ) {
                 Text(
                     "Attiva questi permessi SOLO nel profilo secondario della bambina. Il profilo primario dei genitori non viene toccato.",
-                    fontSize = 12.sp,
-                    color = TempoColors.TextSecondary
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 PermissionRow(
@@ -900,26 +1026,20 @@ fun PermissionsChecklistDialog(
                     onClick = { PermissionHelper.openBatteryOptimizationSettings(context) }
                 )
 
-                Spacer(Modifier.height(4.dp))
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = TempoColors.SurfaceVariant,
-                    border = BorderStroke(1.dp, TempoColors.Divider)
-                ) {
+                SurfaceCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             "Compatibilità Google Play Protect",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = TempoColors.TextPrimary
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             "Accessibilità e Amministratore Dispositivo sono stati rimossi nella v1.2 per evitare blocchi antifrode di Play Protect. Il rilevamento usa solo Dati di utilizzo (ritardo tipico ~2–3s); la protezione dalla disinstallazione si affida a Google Family Link e al PIN genitore.",
-                            fontSize = 11.sp,
-                            color = TempoColors.TextSecondary
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -930,8 +1050,7 @@ fun PermissionsChecklistDialog(
                 onClick = {
                     onRefresh()
                     onDismiss()
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
+                }
             ) {
                 Text("Fatto")
             }
@@ -949,29 +1068,48 @@ private fun PermissionRow(
     granted: Boolean,
     onClick: () -> Unit
 ) {
-    Row(
+    val ext = TempoTheme.extended
+    val container = if (granted) ext.successContainer else MaterialTheme.colorScheme.errorContainer
+    val onContainer = if (granted) ext.onSuccessContainer else MaterialTheme.colorScheme.onErrorContainer
+    val badgeColor = if (granted) ext.success else MaterialTheme.colorScheme.error
+
+    Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .border(
-                1.dp,
-                if (granted) TempoColors.Success.copy(alpha = 0.35f) else TempoColors.Danger.copy(alpha = 0.3f),
-                RoundedCornerShape(14.dp)
-            )
-            .background(if (granted) TempoColors.SuccessContainer.copy(alpha = 0.45f) else TempoColors.DangerContainer.copy(alpha = 0.35f))
-            .clickable(onClick = onClick)
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = container)
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TempoColors.TextPrimary)
-            Text(description, fontSize = 11.sp, color = TempoColors.TextSecondary)
-        }
-        Spacer(Modifier.width(8.dp))
-        StatusPill(
-            text = if (granted) "Attivo" else "Attiva",
-            textColor = if (granted) TempoColors.Success else TempoColors.Danger,
-            backgroundColor = Color.White
+        ListItem(
+            headlineContent = {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = onContainer
+                )
+            },
+            supportingContent = {
+                Text(
+                    description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = onContainer.copy(alpha = 0.85f)
+                )
+            },
+            leadingContent = {
+                Icon(
+                    imageVector = if (granted) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
+                    contentDescription = if (granted) "Permesso attivo" else "Permesso mancante",
+                    tint = badgeColor
+                )
+            },
+            trailingContent = {
+                StatusBadge(
+                    text = if (granted) "Attivo" else "Attiva",
+                    textColor = badgeColor,
+                    backgroundColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                )
+            },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
         )
     }
 }

@@ -1,14 +1,26 @@
 package it.mereu.tempofamiglia.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -17,22 +29,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import it.mereu.tempofamiglia.data.AppRepository
 import it.mereu.tempofamiglia.domain.ExtraTimeTarget
 import it.mereu.tempofamiglia.engine.PermissionHelper
-import it.mereu.tempofamiglia.ui.components.ExtraTimeDialog
+import it.mereu.tempofamiglia.ui.components.ExtraTimeBottomSheet
 import it.mereu.tempofamiglia.ui.components.ForgotPinDialog
 import it.mereu.tempofamiglia.ui.components.PermissionsChecklistDialog
 import it.mereu.tempofamiglia.ui.components.PinVerifyDialog
@@ -43,14 +49,18 @@ import it.mereu.tempofamiglia.ui.screens.OnboardingScreen
 import it.mereu.tempofamiglia.ui.screens.StatsDestination
 import it.mereu.tempofamiglia.ui.screens.StatsDetailView
 import it.mereu.tempofamiglia.ui.screens.TodayScreen
-import it.mereu.tempofamiglia.ui.theme.TempoColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-enum class MainTab(val label: String) {
-    TODAY("Oggi"),
-    CONTROLS("Controlli"),
-    APPS("App"),
-    DEVICES("Dispositivi")
+enum class MainTab(
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+) {
+    TODAY("Oggi", Icons.Rounded.Home, Icons.Outlined.Home),
+    CONTROLS("Controlli", Icons.Rounded.Settings, Icons.Outlined.Settings),
+    APPS("App", Icons.AutoMirrored.Rounded.List, Icons.AutoMirrored.Outlined.List),
+    DEVICES("Dispositivi", Icons.Rounded.Phone, Icons.Outlined.Phone)
 }
 
 private const val PARENT_SESSION_TIMEOUT_MS = 5 * 60 * 1000L
@@ -61,6 +71,8 @@ fun TempoFamigliaApp(
     onRequestNotificationPermission: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     val snapshot by repo.state.collectAsState()
     var activeTab by remember { mutableStateOf(MainTab.TODAY) }
     var parentUnlockedUntilMs by remember { mutableLongStateOf(0L) }
@@ -70,6 +82,13 @@ fun TempoFamigliaApp(
     var extraTimeTarget by remember { mutableStateOf<Pair<ExtraTimeTarget, String>?>(null) }
     var statsDestination by remember { mutableStateOf<StatsDestination?>(null) }
     var permissions by remember { mutableStateOf(PermissionHelper.snapshot(context)) }
+
+    fun showSnackbar(message: String) {
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(message)
+        }
+    }
 
     // Aggiorna stato permessi e scadenza sessione genitore periodicamente
     LaunchedEffect(Unit) {
@@ -113,35 +132,41 @@ fun TempoFamigliaApp(
     }
 
     Scaffold(
-        containerColor = TempoColors.Background,
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             NavigationBar(
-                containerColor = TempoColors.Background,
-                tonalElevation = 2.dp
+                containerColor = MaterialTheme.colorScheme.surfaceContainer
             ) {
                 MainTab.entries.forEach { tab ->
                     val selected = tab == activeTab
-                    val tint = if (selected) TempoColors.Primary else TempoColors.TextSecondary
                     NavigationBarItem(
                         selected = selected,
                         onClick = {
                             activeTab = tab
                             statsDestination = null
                         },
-                        icon = { NavTabIcon(tab = tab, tint = tint) },
+                        icon = {
+                            Icon(
+                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                contentDescription = tab.label
+                            )
+                        },
                         label = {
                             Text(
-                                tab.label,
-                                fontSize = 11.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1
                             )
                         },
                         colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = TempoColors.Primary,
-                            selectedTextColor = TempoColors.Primary,
-                            indicatorColor = TempoColors.PrimaryContainer,
-                            unselectedIconColor = TempoColors.TextSecondary,
-                            unselectedTextColor = TempoColors.TextSecondary
+                            selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                            indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     )
                 }
@@ -193,19 +218,22 @@ fun TempoFamigliaApp(
                         requirePin { extraTimeTarget = target to label }
                     },
                     onOpenPermissions = { showPermissionsDialog = true },
-                    onOpenForgotPin = { showForgotPinDialog = true }
+                    onOpenForgotPin = { showForgotPinDialog = true },
+                    onShowMessage = ::showSnackbar
                 )
 
                 MainTab.APPS -> AppsScreen(
                     repo = repo,
                     snapshot = snapshot,
-                    requirePin = ::requirePin
+                    requirePin = ::requirePin,
+                    onShowMessage = ::showSnackbar
                 )
 
                 MainTab.DEVICES -> DevicesScreen(
                     repo = repo,
                     snapshot = snapshot,
-                    requirePin = ::requirePin
+                    requirePin = ::requirePin,
+                    onShowMessage = ::showSnackbar
                 )
             }
         }
@@ -232,15 +260,19 @@ fun TempoFamigliaApp(
             onVerifyAndSetPin = { familyCode, newPin -> repo.verifyFamilyCodeAndSetNewPin(familyCode, newPin) },
             onSuccess = {
                 parentUnlockedUntilMs = System.currentTimeMillis() + PARENT_SESSION_TIMEOUT_MS
+                showSnackbar("Nuovo PIN genitore salvato.")
             },
             onDismiss = { showForgotPinDialog = false }
         )
     }
 
     extraTimeTarget?.let { (target, label) ->
-        ExtraTimeDialog(
+        ExtraTimeBottomSheet(
             targetName = label,
-            onGrant = { mins -> repo.grantExtraTime(target, mins) },
+            onGrant = { mins ->
+                repo.grantExtraTime(target, mins)
+                showSnackbar("Aggiunti +$mins min a $label.")
+            },
             onDismiss = { extraTimeTarget = null }
         )
     }
@@ -252,61 +284,5 @@ fun TempoFamigliaApp(
             onRequestNotificationPermission = onRequestNotificationPermission,
             onDismiss = { showPermissionsDialog = false }
         )
-    }
-}
-
-@Composable
-private fun NavTabIcon(tab: MainTab, tint: Color) {
-    Canvas(modifier = Modifier.size(22.dp)) {
-        val w = size.width
-        val h = size.height
-        val stroke = Stroke(width = w * 0.095f, cap = StrokeCap.Round)
-        when (tab) {
-            MainTab.TODAY -> {
-                drawCircle(tint, radius = w * 0.36f, style = stroke)
-                drawLine(tint, Offset(w * 0.5f, h * 0.28f), Offset(w * 0.5f, h * 0.52f), stroke.width, StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.5f, h * 0.52f), Offset(w * 0.67f, h * 0.6f), stroke.width, StrokeCap.Round)
-            }
-            MainTab.CONTROLS -> {
-                val ys = listOf(0.28f, 0.5f, 0.72f)
-                val xs = listOf(0.35f, 0.68f, 0.45f)
-                ys.forEachIndexed { idx, y ->
-                    drawLine(tint, Offset(w * 0.14f, h * y), Offset(w * 0.86f, h * y), stroke.width, StrokeCap.Round)
-                    drawCircle(Color.White, radius = w * 0.11f, center = Offset(w * xs[idx], h * y))
-                    drawCircle(tint, radius = w * 0.11f, center = Offset(w * xs[idx], h * y), style = stroke)
-                }
-            }
-            MainTab.APPS -> {
-                val positions = listOf(
-                    Offset(0.18f, 0.18f), Offset(0.56f, 0.18f),
-                    Offset(0.18f, 0.56f), Offset(0.56f, 0.56f)
-                )
-                positions.forEach { p ->
-                    drawRoundRect(
-                        tint,
-                        topLeft = Offset(w * p.x, h * p.y),
-                        size = Size(w * 0.26f, h * 0.26f),
-                        cornerRadius = CornerRadius(w * 0.06f, w * 0.06f),
-                        style = stroke
-                    )
-                }
-            }
-            MainTab.DEVICES -> {
-                drawRoundRect(
-                    tint,
-                    topLeft = Offset(w * 0.1f, h * 0.22f),
-                    size = Size(w * 0.56f, h * 0.48f),
-                    cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
-                    style = stroke
-                )
-                drawRoundRect(
-                    tint,
-                    topLeft = Offset(w * 0.62f, h * 0.34f),
-                    size = Size(w * 0.28f, h * 0.46f),
-                    cornerRadius = CornerRadius(w * 0.07f, w * 0.07f),
-                    style = stroke
-                )
-            }
-        }
     }
 }

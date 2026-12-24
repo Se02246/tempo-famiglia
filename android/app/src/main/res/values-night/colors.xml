@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_bg">#FF191C20</color>
+    <color name="widget_stroke">#FF44474F</color>
+    <color name="widget_badge_bg">#FF0842A0</color>
+    <color name="widget_progress_track">#FF33353A</color>
+    <color name="widget_progress_fill">#FFA8C7FA</color>
+    <color name="widget_title">#FFE2E2E9</color>
+    <color name="widget_text_primary">#FFE2E2E9</color>
+    <color name="widget_text_secondary">#FFC4C6D0</color>
+    <color name="widget_text_tertiary">#FF8E9099</color>
+    <color name="widget_accent">#FFD3E3FD</color>
+    <color name="widget_status_ok">#FF81C995</color>
+    <color name="widget_status_warn">#FFFDD663</color>
+    <color name="widget_status_error">#FFF2B8B5</color>
+</resources>

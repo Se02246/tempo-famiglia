@@ -14,21 +14,33 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +52,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -47,7 +61,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import it.mereu.tempofamiglia.data.ApiResult
 import it.mereu.tempofamiglia.data.AppRepository
 import it.mereu.tempofamiglia.data.ServerDefaults
@@ -56,11 +69,14 @@ import it.mereu.tempofamiglia.domain.PinCrypto
 import it.mereu.tempofamiglia.domain.SeedDefaults
 import it.mereu.tempofamiglia.domain.UrlPolicy
 import it.mereu.tempofamiglia.ui.components.ChildAvatar
-import it.mereu.tempofamiglia.ui.components.FamilyCard
-import it.mereu.tempofamiglia.ui.theme.TempoColors
+import it.mereu.tempofamiglia.ui.components.ElevatedHeroCard
+import it.mereu.tempofamiglia.ui.components.StatusBadge
+import it.mereu.tempofamiglia.ui.components.SurfaceCard
+import it.mereu.tempofamiglia.ui.theme.TempoTheme
 import it.mereu.tempofamiglia.ui.theme.parseHexColor
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OnboardingScreen(
     repo: AppRepository,
@@ -69,6 +85,7 @@ fun OnboardingScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snap = repo.state.value
+    val ext = TempoTheme.extended
 
     var childName by remember { mutableStateOf(snap.config.childName) }
     var avatarColor by remember { mutableStateOf(snap.config.avatarColorHex) }
@@ -115,443 +132,590 @@ fun OnboardingScreen(
         return true
     }
 
-    // Schermata dedicata dopo la creazione di una nuova famiglia
-    val justCreated = createdFamilyCode
-    if (justCreated != null) {
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            CenterAlignedTopAppBar(
+                title = {
+                    Text(
+                        text = if (createdFamilyCode != null) "Codice famiglia" else "Tempo Famiglia",
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                },
+                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
+            )
+        }
+    ) { innerPadding ->
+        // Schermata dedicata dopo la creazione di una nuova famiglia
+        val justCreated = createdFamilyCode
+        if (justCreated != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Spacer(Modifier.height(8.dp))
+                ChildAvatar(name = childName.ifBlank { "B" }, colorHex = avatarColor, size = 64.dp)
+                Text(
+                    text = "Famiglia creata!",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = "Salva subito questo codice famiglia in un posto sicuro.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+
+                ElevatedHeroCard(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Il tuo codice famiglia",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = justCreated,
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            textAlign = TextAlign.Center
+                        )
+                        if (createdServerUrl.isNotBlank()) {
+                            Text(
+                                text = "Server collegato: $createdServerUrl",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { copyToClipboard(justCreated) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (copiedFeedback) Icons.Rounded.Check else Icons.Rounded.Share,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (copiedFeedback) "Codice copiato" else "Copia codice")
+                        }
+                    }
+                }
+
+                SurfaceCard(
+                    containerColor = ext.warningContainer,
+                    contentColor = ext.onWarningContainer
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Warning,
+                            contentDescription = "Attenzione",
+                            tint = ext.warning
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Importante: conservalo con cura",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = ext.onWarningContainer
+                            )
+                            Text(
+                                text = "Il server conserva solo l'hash del codice e non può recuperarlo in chiaro. Ti servirà per collegare altri dispositivi e per ripristinare il PIN genitore se dovessi dimenticarlo.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ext.onWarningContainer
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(4.dp))
+                Button(
+                    onClick = {
+                        repo.store.setFirstRunCompleted(true)
+                        onCompleted()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                ) {
+                    Text("Ho salvato il codice, continua")
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+            return@Scaffold
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(TempoColors.Background)
-                .safeDrawingPadding()
+                .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Spacer(Modifier.height(18.dp))
-            ChildAvatar(name = childName.ifBlank { "B" }, colorHex = avatarColor, size = 60.dp)
-            Text(
-                "Famiglia creata!",
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                color = TempoColors.TextPrimary
-            )
-            Text(
-                "Salva subito questo codice famiglia in un posto sicuro.",
-                fontSize = 14.sp,
-                color = TempoColors.TextSecondary,
-                textAlign = TextAlign.Center
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ChildAvatar(name = childName.ifBlank { "B" }, colorHex = avatarColor, size = 56.dp)
+                Spacer(Modifier.width(16.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Benvenuto",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "Installa solo nel profilo secondario della bambina.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
 
-            FamilyCard(
-                containerColor = TempoColors.PrimaryContainer.copy(alpha = 0.65f),
-                borderColor = TempoColors.Primary.copy(alpha = 0.35f)
+            SurfaceCard(
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
             ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Sincronizzazione con codice famiglia",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = "Crea una famiglia per ottenere un codice univoco oppure inserisci quello già generato per condividere categorie e limiti tra tablet e telefoni. Il profilo primario dei genitori non viene toccato.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+            }
+
+            // Step 1: Profilo
+            SurfaceCard {
                 Column(
-                    modifier = Modifier.padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        "Il tuo codice famiglia",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TempoColors.OnPrimaryContainer
-                    )
-                    Text(
-                        text = justCreated,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        letterSpacing = 1.sp,
-                        color = TempoColors.TextPrimary,
-                        textAlign = TextAlign.Center
-                    )
-                    if (createdServerUrl.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        StatusBadge(
+                            text = "1",
+                            textColor = MaterialTheme.colorScheme.onPrimary,
+                            backgroundColor = MaterialTheme.colorScheme.primary
+                        )
                         Text(
-                            text = "Server collegato: $createdServerUrl",
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = TempoColors.TextSecondary,
-                            textAlign = TextAlign.Center
+                            text = "Profilo",
+                            style = MaterialTheme.typography.titleMedium
                         )
                     }
-                    OutlinedButton(
-                        onClick = { copyToClipboard(justCreated) },
-                        shape = RoundedCornerShape(20.dp)
-                    ) {
-                        Text(if (copiedFeedback) "Codice copiato ✓" else "Copia codice")
-                    }
-                }
-            }
-
-            FamilyCard(
-                containerColor = TempoColors.WarningContainer.copy(alpha = 0.7f),
-                borderColor = TempoColors.Warning.copy(alpha = 0.35f)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        "Importante: conservalo con cura",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        color = TempoColors.TextPrimary
-                    )
-                    Text(
-                        "Il server conserva solo l'hash del codice e non può recuperarlo in chiaro. Ti servirà per collegare altri dispositivi e per ripristinare il PIN genitore se dovessi dimenticarlo.",
-                        fontSize = 12.sp,
-                        color = TempoColors.TextPrimary
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(6.dp))
-            Button(
-                onClick = {
-                    repo.store.setFirstRunCompleted(true)
-                    onCompleted()
-                },
-                modifier = Modifier.fillMaxWidth().height(50.dp),
-                shape = RoundedCornerShape(25.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
-            ) {
-                Text("Ho salvato il codice, continua", fontWeight = FontWeight.SemiBold)
-            }
-            Spacer(Modifier.height(16.dp))
-        }
-        return
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(TempoColors.Background)
-            .safeDrawingPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            ChildAvatar(name = childName.ifBlank { "B" }, colorHex = avatarColor, size = 56.dp)
-            Spacer(Modifier.width(14.dp))
-            Column {
-                Text(
-                    "Benvenuto in Tempo Famiglia",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = TempoColors.TextPrimary
-                )
-                Text(
-                    "Installa solo nel profilo secondario della bambina.",
-                    fontSize = 13.sp,
-                    color = TempoColors.TextSecondary
-                )
-            }
-        }
-
-        FamilyCard(
-            containerColor = TempoColors.PrimaryContainer.copy(alpha = 0.55f),
-            borderColor = TempoColors.Primary.copy(alpha = 0.25f)
-        ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Text(
-                    "Sincronizzazione con codice famiglia",
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
-                    color = TempoColors.OnPrimaryContainer
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "Crea una famiglia per ottenere un codice univoco oppure inserisci quello già generato per condividere categorie e limiti tra tablet e telefoni. Il profilo primario dei genitori non viene toccato.",
-                    fontSize = 12.sp,
-                    color = TempoColors.TextPrimary
-                )
-            }
-        }
-
-        FamilyCard {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("1. Profilo", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                OutlinedTextField(
-                    value = childName,
-                    onValueChange = { childName = it },
-                    label = { Text("Nome della bambina") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = deviceName,
-                    onValueChange = { deviceName = it },
-                    label = { Text("Nome di questo dispositivo (es. Galaxy Tab S8)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text("Colore avatar", fontSize = 13.sp, color = TempoColors.TextSecondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SeedDefaults.CATEGORY_COLORS.take(6).forEach { hex ->
-                        val selected = hex == avatarColor
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(parseHexColor(hex))
-                                .border(
-                                    width = if (selected) 3.dp else 0.dp,
-                                    color = if (selected) TempoColors.TextPrimary else Color.Transparent,
-                                    shape = CircleShape
-                                )
-                                .clickable { avatarColor = hex }
-                        )
-                    }
-                }
-            }
-        }
-
-        FamilyCard {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("2. PIN genitore locale", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                Text(
-                    "Protegge categorie, limiti e app su questo dispositivo (hash salato PBKDF2, mai in chiaro).",
-                    fontSize = 12.sp,
-                    color = TempoColors.TextSecondary
-                )
-                OutlinedTextField(
-                    value = pin,
-                    onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) pin = it },
-                    label = { Text("Scegli un PIN (4–6 cifre)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = confirmPin,
-                    onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) confirmPin = it },
-                    label = { Text("Conferma PIN") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-
-        FamilyCard {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("3. Server personale e famiglia", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                Text(
-                    ServerDefaults.SERVER_EXPLANATION_TEXT,
-                    fontSize = 12.sp,
-                    color = TempoColors.TextSecondary
-                )
-
-                OutlinedTextField(
-                    value = serverUrlInput,
-                    onValueChange = {
-                        serverUrlInput = it
-                        error = null
-                        val nextNorm = UrlPolicy.normalizeServerUrl(it)
-                        if (nextNorm != verifiedServerUrl) {
-                            healthOk = false
-                            healthMessage = null
-                        }
-                    },
-                    label = { Text("Indirizzo del tuo server (HTTPS)") },
-                    placeholder = { Text(ServerDefaults.PLACEHOLDER_SERVER_URL) },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Uri,
-                        autoCorrect = false
-                    ),
-                    isError = serverValidationError != null,
-                    supportingText = {
-                        Text(serverValidationError ?: "Esempio: ${ServerDefaults.PLACEHOLDER_SERVER_URL}")
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedButton(
-                    onClick = {
-                        error = null
-                        val targetUrl = UrlPolicy.normalizeServerUrl(serverUrlInput)
-                        serverUrlInput = targetUrl
-                        val vErr = UrlPolicy.validateServerUrl(targetUrl)
-                        if (vErr != null) {
-                            verifiedServerUrl = null
-                            healthOk = false
-                            healthMessage = vErr
-                            return@OutlinedButton
-                        }
-                        checkingServer = true
-                        healthMessage = null
-                        scope.launch {
-                            when (val r = repo.checkServerHealth(targetUrl)) {
-                                is ApiResult.Ok -> {
-                                    verifiedServerUrl = targetUrl
-                                    healthOk = true
-                                    healthMessage = UrlPolicy.formatHealthOkMessage(r.data.app, r.data.version)
-                                }
-                                is ApiResult.Err -> {
-                                    verifiedServerUrl = null
-                                    healthOk = false
-                                    healthMessage = UrlPolicy.mapHealthErrorMessage(r.code, r.message)
-                                }
-                            }
-                            checkingServer = false
-                        }
-                    },
-                    enabled = !busy && !checkingServer && serverUrlInput.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth().height(46.dp),
-                    shape = RoundedCornerShape(23.dp)
-                ) {
-                    Text(if (checkingServer) "Verifica in corso…" else "Verifica server", fontWeight = FontWeight.SemiBold)
-                }
-
-                if (healthMessage != null) {
-                    FamilyCard(
-                        containerColor = if (healthOk) TempoColors.SuccessContainer.copy(alpha = 0.8f)
-                        else TempoColors.DangerContainer.copy(alpha = 0.8f),
-                        borderColor = if (healthOk) TempoColors.Success.copy(alpha = 0.35f)
-                        else TempoColors.Danger.copy(alpha = 0.35f)
-                    ) {
-                        Text(
-                            text = if (healthOk) "✓ $healthMessage" else healthMessage!!,
-                            fontSize = 12.sp,
-                            color = if (healthOk) TempoColors.Success else TempoColors.Danger,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
-                }
-
-                if (!isServerVerified) {
-                    Text(
-                        "Verifica prima il tuo server per abilitare creazione o collegamento.",
-                        fontSize = 12.sp,
-                        color = TempoColors.TextSecondary
-                    )
-                }
-
-                if (!showJoinInput) {
-                    Button(
-                        onClick = {
-                            error = null
-                            if (!saveProfileAndPin()) return@Button
-                            val cleanDevice = deviceName.trim().ifEmpty { snap.deviceName }
-                            val targetUrl = normalizedServerUrl
-                            busy = true
-                            scope.launch {
-                                when (val r = repo.createFamily(targetUrl, cleanDevice)) {
-                                    is ApiResult.Ok -> {
-                                        val formatted = AuthValidation.formatFamilyCode(r.data.familyCode) ?: r.data.familyCode
-                                        createdServerUrl = targetUrl
-                                        createdFamilyCode = formatted
-                                    }
-                                    is ApiResult.Err -> {
-                                        error = AuthValidation.mapAuthErrorMessage(r.code, r.message)
-                                    }
-                                }
-                                busy = false
-                            }
-                        },
-                        enabled = !busy && !checkingServer && isServerVerified,
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
-                        shape = RoundedCornerShape(25.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
-                    ) {
-                        Text(if (busy) "Creazione in corso…" else "Crea una nuova famiglia", fontWeight = FontWeight.SemiBold)
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            error = null
-                            showJoinInput = true
-                        },
-                        enabled = !busy && !checkingServer && isServerVerified,
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(24.dp)
-                    ) {
-                        Text("Collega con codice famiglia", fontWeight = FontWeight.SemiBold)
-                    }
-                } else {
                     OutlinedTextField(
-                        value = familyCodeInput,
-                        onValueChange = {
-                            familyCodeInput = it
-                            error = null
-                        },
-                        label = { Text("Codice famiglia") },
-                        placeholder = { Text("TF-XXXX-XXXX-XXXX") },
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Characters,
-                            autoCorrect = false
-                        ),
+                        value = childName,
+                        onValueChange = { childName = it },
+                        label = { Text("Nome della bambina") },
                         singleLine = true,
+                        shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Button(
-                        onClick = {
-                            error = null
-                            if (!saveProfileAndPin()) return@Button
-                            if (!AuthValidation.isValidFamilyCode(familyCodeInput)) {
-                                error = "Inserisci un codice famiglia valido (es. TF-XXXX-XXXX-XXXX)."
-                                return@Button
-                            }
-                            val cleanDevice = deviceName.trim().ifEmpty { snap.deviceName }
-                            val targetUrl = normalizedServerUrl
-                            busy = true
-                            scope.launch {
-                                when (val r = repo.joinFamily(targetUrl, familyCodeInput, cleanDevice)) {
-                                    is ApiResult.Ok -> {
-                                        repo.store.setFirstRunCompleted(true)
-                                        onCompleted()
-                                    }
-                                    is ApiResult.Err -> {
-                                        error = AuthValidation.mapAuthErrorMessage(r.code, r.message)
+                    OutlinedTextField(
+                        value = deviceName,
+                        onValueChange = { deviceName = it },
+                        label = { Text("Nome di questo dispositivo (es. Galaxy Tab S8)") },
+                        singleLine = true,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Colore avatar",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SeedDefaults.CATEGORY_COLORS.take(6).forEachIndexed { idx, hex ->
+                            val selected = hex == avatarColor
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable { avatarColor = hex }
+                                    .semantics { contentDescription = "Colore avatar ${idx + 1}" },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(parseHexColor(hex))
+                                        .border(
+                                            width = if (selected) 2.5.dp else 0.dp,
+                                            color = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
+                                            shape = CircleShape
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Selezionato",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
                                 }
-                                busy = false
                             }
-                        },
-                        enabled = !busy && !checkingServer && isServerVerified,
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
-                        shape = RoundedCornerShape(25.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = TempoColors.Primary)
-                    ) {
-                        Text(if (busy) "Collegamento…" else "Collega dispositivo", fontWeight = FontWeight.SemiBold)
-                    }
-                    TextButton(
-                        onClick = {
-                            showJoinInput = false
-                            error = null
-                        },
-                        modifier = Modifier.align(Alignment.CenterHorizontally)
-                    ) {
-                        Text("Torna indietro")
+                        }
                     }
                 }
             }
-        }
 
-        if (error != null) {
-            Text(error!!, color = TempoColors.Danger, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp))
-        }
-
-        OutlinedButton(
-            onClick = {
-                error = null
-                if (saveProfileAndPin()) {
-                    repo.store.setFirstRunCompleted(true)
-                    onCompleted()
+            // Step 2: PIN genitore locale
+            SurfaceCard {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        StatusBadge(
+                            text = "2",
+                            textColor = MaterialTheme.colorScheme.onPrimary,
+                            backgroundColor = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "PIN genitore locale",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                    Text(
+                        text = "Protegge categorie, limiti e app su questo dispositivo (hash salato PBKDF2, mai in chiaro).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = pin,
+                        onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) pin = it },
+                        label = { Text("Scegli un PIN (4–6 cifre)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = confirmPin,
+                        onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) confirmPin = it },
+                        label = { Text("Conferma PIN") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
-            },
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            shape = RoundedCornerShape(24.dp)
-        ) {
-            Text("Usa senza account su questo dispositivo")
-        }
+            }
 
-        Spacer(Modifier.height(16.dp))
+            // Step 3: Server personale e famiglia
+            SurfaceCard {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        StatusBadge(
+                            text = "3",
+                            textColor = MaterialTheme.colorScheme.onPrimary,
+                            backgroundColor = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Server personale e famiglia",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                    Text(
+                        text = ServerDefaults.SERVER_EXPLANATION_TEXT,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    OutlinedTextField(
+                        value = serverUrlInput,
+                        onValueChange = {
+                            serverUrlInput = it
+                            error = null
+                            val nextNorm = UrlPolicy.normalizeServerUrl(it)
+                            if (nextNorm != verifiedServerUrl) {
+                                healthOk = false
+                                healthMessage = null
+                            }
+                        },
+                        label = { Text("Indirizzo del tuo server (HTTPS)") },
+                        placeholder = { Text(ServerDefaults.PLACEHOLDER_SERVER_URL) },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            autoCorrectEnabled = false
+                        ),
+                        isError = serverValidationError != null,
+                        supportingText = {
+                            Text(serverValidationError ?: "Esempio: ${ServerDefaults.PLACEHOLDER_SERVER_URL}")
+                        },
+                        singleLine = true,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    FilledTonalButton(
+                        onClick = {
+                            error = null
+                            val targetUrl = UrlPolicy.normalizeServerUrl(serverUrlInput)
+                            serverUrlInput = targetUrl
+                            val vErr = UrlPolicy.validateServerUrl(targetUrl)
+                            if (vErr != null) {
+                                verifiedServerUrl = null
+                                healthOk = false
+                                healthMessage = vErr
+                                return@FilledTonalButton
+                            }
+                            checkingServer = true
+                            healthMessage = null
+                            scope.launch {
+                                when (val r = repo.checkServerHealth(targetUrl)) {
+                                    is ApiResult.Ok -> {
+                                        verifiedServerUrl = targetUrl
+                                        healthOk = true
+                                        healthMessage = UrlPolicy.formatHealthOkMessage(r.data.app, r.data.version)
+                                    }
+                                    is ApiResult.Err -> {
+                                        verifiedServerUrl = null
+                                        healthOk = false
+                                        healthMessage = UrlPolicy.mapHealthErrorMessage(r.code, r.message)
+                                    }
+                                }
+                                checkingServer = false
+                            }
+                        },
+                        enabled = !busy && !checkingServer && serverUrlInput.isNotBlank(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        if (checkingServer) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(if (checkingServer) "Verifica in corso…" else "Verifica server")
+                    }
+
+                    if (healthMessage != null) {
+                        val container = if (healthOk) ext.successContainer else MaterialTheme.colorScheme.errorContainer
+                        val onContainer = if (healthOk) ext.onSuccessContainer else MaterialTheme.colorScheme.onErrorContainer
+                        SurfaceCard(containerColor = container, contentColor = onContainer) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (healthOk) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
+                                    contentDescription = if (healthOk) "Server verificato" else "Errore server",
+                                    tint = if (healthOk) ext.success else MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = healthMessage!!,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = onContainer,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+
+                    if (!isServerVerified) {
+                        Text(
+                            text = "Verifica prima il tuo server per abilitare creazione o collegamento.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (!showJoinInput) {
+                        Button(
+                            onClick = {
+                                error = null
+                                if (!saveProfileAndPin()) return@Button
+                                val cleanDevice = deviceName.trim().ifEmpty { snap.deviceName }
+                                val targetUrl = normalizedServerUrl
+                                busy = true
+                                scope.launch {
+                                    when (val r = repo.createFamily(targetUrl, cleanDevice)) {
+                                        is ApiResult.Ok -> {
+                                            val formatted = AuthValidation.formatFamilyCode(r.data.familyCode)
+                                                ?: r.data.familyCode
+                                            createdServerUrl = targetUrl
+                                            createdFamilyCode = formatted
+                                        }
+                                        is ApiResult.Err -> {
+                                            error = AuthValidation.mapAuthErrorMessage(r.code, r.message)
+                                        }
+                                    }
+                                    busy = false
+                                }
+                            },
+                            enabled = !busy && !checkingServer && isServerVerified,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                        ) {
+                            Text(if (busy) "Creazione in corso…" else "Crea una nuova famiglia")
+                        }
+
+                        FilledTonalButton(
+                            onClick = {
+                                error = null
+                                showJoinInput = true
+                            },
+                            enabled = !busy && !checkingServer && isServerVerified,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Text("Collega con codice famiglia")
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = familyCodeInput,
+                            onValueChange = {
+                                familyCodeInput = it
+                                error = null
+                            },
+                            label = { Text("Codice famiglia") },
+                            placeholder = { Text("TF-XXXX-XXXX-XXXX") },
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Characters,
+                                autoCorrectEnabled = false
+                            ),
+                            singleLine = true,
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                error = null
+                                if (!saveProfileAndPin()) return@Button
+                                if (!AuthValidation.isValidFamilyCode(familyCodeInput)) {
+                                    error = "Inserisci un codice famiglia valido (es. TF-XXXX-XXXX-XXXX)."
+                                    return@Button
+                                }
+                                val cleanDevice = deviceName.trim().ifEmpty { snap.deviceName }
+                                val targetUrl = normalizedServerUrl
+                                busy = true
+                                scope.launch {
+                                    when (val r = repo.joinFamily(targetUrl, familyCodeInput, cleanDevice)) {
+                                        is ApiResult.Ok -> {
+                                            repo.store.setFirstRunCompleted(true)
+                                            onCompleted()
+                                        }
+                                        is ApiResult.Err -> {
+                                            error = AuthValidation.mapAuthErrorMessage(r.code, r.message)
+                                        }
+                                    }
+                                    busy = false
+                                }
+                            },
+                            enabled = !busy && !checkingServer && isServerVerified,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                        ) {
+                            Text(if (busy) "Collegamento…" else "Collega dispositivo")
+                        }
+                        TextButton(
+                            onClick = {
+                                showJoinInput = false
+                                error = null
+                            },
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Text("Torna indietro")
+                        }
+                    }
+                }
+            }
+
+            if (error != null) {
+                SurfaceCard(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                ) {
+                    Text(
+                        text = error!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    error = null
+                    if (saveProfileAndPin()) {
+                        repo.store.setFirstRunCompleted(true)
+                        onCompleted()
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Text("Usa senza account su questo dispositivo")
+            }
+
+            Spacer(Modifier.height(16.dp))
+        }
     }
 }

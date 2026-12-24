@@ -1,9 +1,17 @@
-# Tempo Famiglia (v1.10)
+# Tempo Famiglia (v1.11)
 
 Controllo genitori con **categorie sincronizzate tra più dispositivi Android**, pensato per affiancare Google Family Link **solo nel profilo secondario della bambina** (tablet e telefoni dei genitori).
 
 > [!IMPORTANT]
-> **Stato di verifica dell'APK:** l'APK debug in [`dist/tempo-famiglia-v1.10-debug.apk`](dist/tempo-famiglia-v1.10-debug.apk) (`versionCode 11`, `versionName 1.10`, `compileSdk`/`targetSdk 36` — Android 16) è **compilato, firmato e ispezionato staticamente**, ma **l'installazione reale (conferma Google Play Protect), il deploy Coolify e l'esecuzione a runtime su dispositivo reale/emulatore restano NON verificati**.
+> **Stato di verifica dell'APK:** l'APK debug in [`dist/tempo-famiglia-v1.11-debug.apk`](dist/tempo-famiglia-v1.11-debug.apk) (`versionCode 12`, `versionName 1.11`, `compileSdk`/`targetSdk 36` — Android 16) è **compilato, firmato e ispezionato staticamente**, ma **l'installazione reale (conferma Google Play Protect), il deploy Coolify e l'esecuzione a runtime su dispositivo reale/emulatore restano NON verificati**.
+
+## Novità v1.11: restyling completo Material Design 3
+
+- **Tema M3 ufficiale completo (light & dark):** `lightColorScheme`/`darkColorScheme` con seed blu identità `#1A73E8`, gerarchia superfici tonali (`surfaceContainerLowest`..`surfaceContainerHighest`), scala tipografica e forme ufficiali Material 3, colori estesi success/warning accessibili (`TempoTheme.extended`), supporto tema scuro di sistema e `enableEdgeToEdge` adattivo (`SystemBarStyle.auto`).
+- **Componenti ufficiali Material 3 ovunque (zero nuove librerie esterne):** `TopAppBar`/`CenterAlignedTopAppBar`, `NavigationBar` con icone ufficiali `material-icons-core` e indicatore tonale, `SnackbarHost` + `Snackbar` per feedback, `ElevatedCard`/`Card`/`OutlinedCard`, `ListItem`, `ModalBottomSheet` (tempo extra, categoria predefinita, assegnazione app), `SingleChoiceSegmentedButtonRow`/`SegmentedButton`, `FilterChip`/`AssistChip`, `FilledTonalButton`/`Button`/`OutlinedButton`, `CircularProgressIndicator` (anello Oggi animato) e `LinearProgressIndicator`, `Switch`, `Slider`, `RadioButton`, `Checkbox`, `AlertDialog`, campo ricerca pill M3 con `LazyColumn` in *App*.
+- **Accessibilità:** touch target ≥48dp, `contentDescription` sulle icone, contrasto AA su entrambi i temi e scaling font tramite `MaterialTheme.typography`.
+- **Widget home e overlay di blocco allineati a M3:** widget con risorse `values/` e `values-night/` (`widget_bg` 24dp, barre 8dp, tipografia `sans-serif-medium`); overlay nativo allineato a M3 chiaro/scuro mantenendo intatta la logica stabile v1.10.
+- **Versione aggiornata:** `versionCode 12`, `versionName 1.11`, `APP_VERSION = "1.11"`.
 
 ## Novità v1.10: rilevamento foreground robusto e ri-comparsa immediata del blocco
 
@@ -151,7 +159,7 @@ Google Family Link offre limiti giornalieri **per dispositivo** e limiti per sin
 
 ```text
 parental-control-categorie/
-├── android/                  # Kotlin + Jetpack Compose Material 3 (minSdk 29, targetSdk 36, v1.10 / code 11)
+├── android/                  # Kotlin + Jetpack Compose Material 3 (minSdk 29, targetSdk 36, v1.11 / code 12)
 │   ├── app/src/main/java/it/mereu/tempofamiglia/
 │   │   ├── domain/           # Logica pura JVM: modelli, LimitEngine, ConfigMutations, PinCrypto, PinLockoutPolicy, OverlayStateMachine, UrlPolicy, UsageAccumulator, ForegroundEventResolver
 │   │   ├── data/             # JsonCodec, TokenCrypto (Keystore AES-GCM), LocalStore (atomico), SyncClient (HTTPS-only), AppRepository
@@ -163,7 +171,7 @@ parental-control-categorie/
 │   └── scripts/              # build-manual.sh e run-unit-tests.sh
 ├── server/                   # Server REST Node 24 (zero dipendenze esterne) + Dockerfile + test node --test
 └── dist/
-    └── tempo-famiglia-v1.10-debug.apk
+    └── tempo-famiglia-v1.11-debug.apk
 ```
 
 ---
@@ -177,7 +185,7 @@ parental-control-categorie/
 > - **NON** attivare Dati di utilizzo o Sovrapposizione per questa app nel profilo dei genitori.
 
 1. **Passa al profilo secondario** della bambina.
-2. Trasferisci `dist/tempo-famiglia-v1.10-debug.apk` in quel profilo e installalo.
+2. Trasferisci `dist/tempo-famiglia-v1.11-debug.apk` in quel profilo e installalo.
 3. Se **Google Family Link** chiede approvazione per origini sconosciute, autorizza temporaneamente dal telefono del genitore e richiudi l'opzione subito dopo l'installazione.
 4. Apri **Tempo Famiglia**, imposta nome bambina, nome dispositivo, **PIN genitore**, inserisci e verifica il tuo server HTTPS (es. `https://tempo.tuodominio.it`) e scegli **"Crea una nuova famiglia"**, **"Collega con codice famiglia"** oppure la modalità locale.
 

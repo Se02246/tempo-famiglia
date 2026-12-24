@@ -22,7 +22,7 @@ export JAVA_HOME="$TC/jdk"
 export PATH="$JAVA_HOME/bin:$PATH"
 
 B="$APP_ROOT/build-manual"
-DIST_APK="$REPO_ROOT/dist/tempo-famiglia-v1.10-debug.apk"
+DIST_APK="$REPO_ROOT/dist/tempo-famiglia-v1.11-debug.apk"
 PKG_NAME="it.mereu.tempofamiglia"
 
 rm -rf "$B"
@@ -83,7 +83,7 @@ echo "== 4. aapt2 link =="
 "$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$B/AndroidManifest.xml" \
   --java "$B/gen" --extra-packages "$PKGS" --auto-add-overlay \
   --min-sdk-version 29 --target-sdk-version 36 \
-  --version-code 11 --version-name 1.10 \
+  --version-code 12 --version-name 1.11 \
   -o "$B/unsigned.apk" "$B"/flats/*.zip
 
 echo "== 5. javac R.java =="

@@ -1,6 +1,7 @@
 package it.mereu.tempofamiglia
 
 import android.Manifest
+import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
@@ -26,9 +27,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+            statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
+
+        val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val bgColor = if (isDark) AndroidColor.parseColor("#FF111318") else AndroidColor.parseColor("#FFFDFBFF")
+        val textColor = if (isDark) AndroidColor.parseColor("#FFE2E2E9") else AndroidColor.parseColor("#FF1A1C1E")
+        val accentColor = if (isDark) AndroidColor.parseColor("#FFA8C7FA") else AndroidColor.parseColor("#FF1A73E8")
 
         // Rete di sicurezza: salva eventuali crash non catturati e li mostra al prossimo avvio
         val crashPrefs = getSharedPreferences("tempo_famiglia_crash", MODE_PRIVATE)
@@ -52,8 +59,8 @@ class MainActivity : ComponentActivity() {
                 textSize = 13f
                 gravity = Gravity.CENTER
                 setPadding(48, 48, 48, 48)
-                setTextColor(AndroidColor.rgb(0x20, 0x21, 0x24))
-                setBackgroundColor(AndroidColor.WHITE)
+                setTextColor(textColor)
+                setBackgroundColor(bgColor)
                 setOnClickListener { recreate() }
             }
             setContentView(errorView)
@@ -65,8 +72,8 @@ class MainActivity : ComponentActivity() {
             text = "Tempo Famiglia…"
             textSize = 20f
             gravity = Gravity.CENTER
-            setTextColor(AndroidColor.rgb(0x1A, 0x73, 0xE8))
-            setBackgroundColor(AndroidColor.WHITE)
+            setTextColor(accentColor)
+            setBackgroundColor(bgColor)
         }
         setContentView(splash)
 
@@ -78,7 +85,7 @@ class MainActivity : ComponentActivity() {
                     t.javaClass.name + "\n" + (t.message ?: "") +
                     "\n\n" + t.stackTrace.take(10).joinToString("\n") { it.toString() }
                 splash.textSize = 13f
-                splash.setTextColor(AndroidColor.rgb(0x20, 0x21, 0x24))
+                splash.setTextColor(textColor)
                 splash.setPadding(48, 48, 48, 48)
                 setContentView(splash)
             }
