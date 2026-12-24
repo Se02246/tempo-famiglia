@@ -70,10 +70,12 @@ import it.mereu.tempofamiglia.data.ServerDefaults
 import it.mereu.tempofamiglia.domain.AuthValidation
 import it.mereu.tempofamiglia.domain.PinCrypto
 import it.mereu.tempofamiglia.domain.SeedDefaults
+import it.mereu.tempofamiglia.domain.ServerGuideInfo
 import it.mereu.tempofamiglia.domain.StepNavState
 import it.mereu.tempofamiglia.domain.UrlPolicy
 import it.mereu.tempofamiglia.ui.components.ChildAvatar
 import it.mereu.tempofamiglia.ui.components.ElevatedHeroCard
+import it.mereu.tempofamiglia.ui.components.PersonalServerBenefitsCard
 import it.mereu.tempofamiglia.ui.components.PredictiveBackEffect
 import it.mereu.tempofamiglia.ui.components.StatusBadge
 import it.mereu.tempofamiglia.ui.components.SurfaceCard
@@ -485,6 +487,13 @@ fun OnboardingScreen(
                         }
 
                         OnboardingStep.SERVER -> {
+                            PersonalServerBenefitsCard(
+                                enabled = !busy,
+                                onOpenGuideFailed = {
+                                    error = "Nessun browser disponibile su questo profilo. Apri la guida da un altro dispositivo: ${ServerGuideInfo.GUIDE_URL}"
+                                }
+                            )
+
                             SurfaceCard {
                                 Column(
                                     modifier = Modifier.padding(16.dp),

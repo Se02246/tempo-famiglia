@@ -1,6 +1,9 @@
 package it.mereu.tempofamiglia.ui.components
 
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -28,7 +31,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Warning
@@ -76,6 +81,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -93,6 +99,7 @@ import it.mereu.tempofamiglia.domain.PermissionSnapshot
 import it.mereu.tempofamiglia.domain.PinCrypto
 import it.mereu.tempofamiglia.domain.PinLockoutPolicy
 import it.mereu.tempofamiglia.domain.PinVerifyResult
+import it.mereu.tempofamiglia.domain.ServerGuideInfo
 import it.mereu.tempofamiglia.engine.PermissionHelper
 import it.mereu.tempofamiglia.ui.theme.TempoTheme
 import it.mereu.tempofamiglia.ui.theme.harmonizedCategoryContainer
@@ -1135,5 +1142,110 @@ private fun PermissionRow(
             },
             colors = ListItemDefaults.colors(containerColor = Color.Transparent)
         )
+    }
+}
+
+fun openServerGuide(context: Context): Boolean {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(ServerGuideInfo.GUIDE_URL)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    return runCatching {
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+}
+
+@Composable
+fun PersonalServerBenefitsCard(
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onOpenGuideFailed: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val ext = TempoTheme.extended
+
+    SurfaceCard(modifier = modifier) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Text(
+                    text = ServerGuideInfo.CARD_TITLE,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.semantics { heading() }
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ServerGuideInfo.BENEFITS.forEach { benefit ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = ext.success,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(18.dp)
+                        )
+                        Text(
+                            text = benefit,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            FilledTonalButton(
+                onClick = {
+                    if (!openServerGuide(context)) {
+                        onOpenGuideFailed?.invoke()
+                    }
+                },
+                enabled = enabled,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .semantics {
+                        contentDescription = "${ServerGuideInfo.GUIDE_BUTTON_LABEL}, apre nel browser"
+                    }
+            ) {
+                Text(ServerGuideInfo.GUIDE_BUTTON_LABEL)
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Text(
+                text = ServerGuideInfo.LOCAL_MODE_NOTE,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }

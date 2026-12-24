@@ -66,9 +66,11 @@ import it.mereu.tempofamiglia.data.StoreSnapshot
 import it.mereu.tempofamiglia.domain.AuthValidation
 import it.mereu.tempofamiglia.domain.DeviceInfo
 import it.mereu.tempofamiglia.domain.LimitEngine
+import it.mereu.tempofamiglia.domain.ServerGuideInfo
 import it.mereu.tempofamiglia.domain.UrlPolicy
 import it.mereu.tempofamiglia.ui.components.ElevatedHeroCard
 import it.mereu.tempofamiglia.ui.components.OutlinedSectionCard
+import it.mereu.tempofamiglia.ui.components.PersonalServerBenefitsCard
 import it.mereu.tempofamiglia.ui.components.SectionHeader
 import it.mereu.tempofamiglia.ui.components.StatusBadge
 import it.mereu.tempofamiglia.ui.components.SurfaceCard
@@ -463,6 +465,13 @@ fun DevicesScreen(
                     }
                 }
             }
+
+            PersonalServerBenefitsCard(
+                enabled = !busy,
+                onOpenGuideFailed = {
+                    onShowMessage("Nessun browser disponibile su questo profilo. Apri: ${ServerGuideInfo.GUIDE_URL}")
+                }
+            )
 
             // Gestione codice famiglia
             SectionHeader(title = "Famiglia")

@@ -19,6 +19,7 @@ import it.mereu.tempofamiglia.domain.PinLockoutPolicy
 import it.mereu.tempofamiglia.domain.PinLockoutState
 import it.mereu.tempofamiglia.domain.RemoteTotals
 import it.mereu.tempofamiglia.domain.SeedDefaults
+import it.mereu.tempofamiglia.domain.ServerGuideInfo
 import it.mereu.tempofamiglia.domain.SimpleUsageEvent
 import it.mereu.tempofamiglia.domain.StatsEngine
 import it.mereu.tempofamiglia.domain.StepNavState
@@ -34,6 +35,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.URI
 
 class LimitEngineTest {
 
@@ -1045,5 +1047,25 @@ class LimitEngineTest {
         assertTrue(contrastRatio(darkNested, darkOn) >= 4.5)
         assertTrue(contrastRatio(darkNested, darkOnVar) >= 4.5)
         assertTrue(contrastRatio(darkNested, darkPrimary) >= 4.5)
+    }
+
+    @Test
+    fun personalServerGuideInfoIsCompleteAndValidHttps() {
+        val expectedUrl =
+            "https://github.com/Se02246/tempo-famiglia#crea-il-tuo-server-in-10-minuti-guida-per-i-genitori"
+        assertEquals(expectedUrl, ServerGuideInfo.GUIDE_URL)
+
+        val uri = URI(ServerGuideInfo.GUIDE_URL)
+        assertEquals("https", uri.scheme)
+        assertEquals("github.com", uri.host)
+        assertEquals("crea-il-tuo-server-in-10-minuti-guida-per-i-genitori", uri.fragment)
+
+        assertEquals("Perché un server personale?", ServerGuideInfo.CARD_TITLE)
+        assertEquals("Guida: crea il tuo server", ServerGuideInfo.GUIDE_BUTTON_LABEL)
+        assertEquals(4, ServerGuideInfo.BENEFITS.size)
+        assertTrue(ServerGuideInfo.BENEFITS.all { it.isNotBlank() })
+        assertTrue(ServerGuideInfo.LOCAL_MODE_NOTE.isNotBlank())
+        assertTrue(ServerGuideInfo.LOCAL_MODE_NOTE.contains("locale"))
+        assertTrue(ServerGuideInfo.LOCAL_MODE_NOTE.contains("sincronizzazione"))
     }
 }
