@@ -387,7 +387,7 @@ class SyncClient {
                         put("packageName", d.packageName)
                         put("seconds", d.seconds)
                         put("recordedAtMs", d.recordedAtMs)
-                        if (d.categoryId != null) put("categoryId", d.categoryId)
+                        if (d.categoryId != null) put("categoryId", d.categoryId) else put("categoryId", JSONObject.NULL)
                     })
                 }
             })

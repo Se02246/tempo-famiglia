@@ -69,6 +69,8 @@ class MonitorController private constructor(context: Context) {
     private var lastFlushElapsedMs: Long = SystemClock.elapsedRealtime()
     private var screenInteractive: Boolean = true
     private var lastObservedDayKey: String = LocalStore.currentRomeDayKey()
+    private var cachedLauncherPackages: Set<String> = emptySet()
+    private var lastLauncherQueryElapsedMs: Long = 0L
 
     @Volatile
     var isCategorizedForeground: Boolean = false
@@ -77,6 +79,14 @@ class MonitorController private constructor(context: Context) {
     init {
         ensureWarningChannel()
         screenInteractive = runCatching { powerManager.isInteractive }.getOrDefault(true)
+    }
+
+    private fun currentLauncherPackages(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Set<String> {
+        if (lastLauncherQueryElapsedMs == 0L || nowElapsedMs - lastLauncherQueryElapsedMs >= LAUNCHER_CACHE_TTL_MS) {
+            cachedLauncherPackages = store.queryLauncherPackageNames()
+            lastLauncherQueryElapsedMs = nowElapsedMs
+        }
+        return cachedLauncherPackages
     }
 
     private fun overlayManagerDismissAndGoHome() {
@@ -90,11 +100,12 @@ class MonitorController private constructor(context: Context) {
         }
     }
 
-    private fun isManagedPackage(packageName: String?): Boolean {
+    private fun isTrackedPackage(
+        packageName: String?,
+        launchers: Set<String> = currentLauncherPackages()
+    ): Boolean {
         if (packageName.isNullOrBlank()) return false
-        val config = store.state.value.config
-        return !LimitEngine.isExemptPackage(packageName, appContext.packageName) &&
-            LimitEngine.isManagedPackage(config, packageName)
+        return LimitEngine.isUsageTrackedPackage(packageName, appContext.packageName, launchers)
     }
 
     fun onScreenStateChanged(interactive: Boolean) {
@@ -104,12 +115,13 @@ class MonitorController private constructor(context: Context) {
             val nowElapsed = SystemClock.elapsedRealtime()
             val nowWall = System.currentTimeMillis()
             val today = LocalStore.currentRomeDayKey(nowWall)
+            val launchers = currentLauncherPackages(nowElapsed)
             if (!interactive) {
                 val flushed = accumulator.switchContext(
                     nowElapsedMs = nowElapsed,
                     nextPackage = null,
                     nextDayKey = today,
-                    prevManaged = screenInteractive && isManagedPackage(accumulator.accPackage ?: currentPackage),
+                    prevManaged = screenInteractive && isTrackedPackage(accumulator.accPackage ?: currentPackage, launchers),
                     nowWallMs = nowWall,
                     nextCategoryId = null
                 )
@@ -139,6 +151,7 @@ class MonitorController private constructor(context: Context) {
         synchronized(lock) {
             val nowElapsed = SystemClock.elapsedRealtime()
             val nowWall = System.currentTimeMillis()
+            val launchers = currentLauncherPackages(nowElapsed)
             screenInteractive = runCatching { powerManager.isInteractive }.getOrDefault(screenInteractive)
             val today = LocalStore.currentRomeDayKey(nowWall)
 
@@ -148,9 +161,11 @@ class MonitorController private constructor(context: Context) {
                     nowElapsedMs = nowElapsed,
                     nextPackage = currentPackage,
                     nextDayKey = today,
-                    prevManaged = screenInteractive && isManagedPackage(accumulator.accPackage ?: currentPackage),
+                    prevManaged = screenInteractive && isTrackedPackage(accumulator.accPackage ?: currentPackage, launchers),
                     nowWallMs = nowWall,
-                    nextCategoryId = currentPackage?.let { LimitEngine.findCategoryForPackage(store.state.value.config, it)?.id }
+                    nextCategoryId = currentPackage?.let {
+                        LimitEngine.findCategoryForPackage(store.state.value.config, it, appContext.packageName, launchers)?.id
+                    }
                 )
                 if (flushed != null) {
                     store.appendDelta(flushed)
@@ -169,9 +184,11 @@ class MonitorController private constructor(context: Context) {
                         nowElapsedMs = nowElapsed,
                         nextPackage = resolved,
                         nextDayKey = today,
-                        prevManaged = isManagedPackage(accumulator.accPackage ?: currentPackage),
+                        prevManaged = isTrackedPackage(accumulator.accPackage ?: currentPackage, launchers),
                         nowWallMs = nowWall,
-                        nextCategoryId = resolved?.let { LimitEngine.findCategoryForPackage(store.state.value.config, it)?.id }
+                        nextCategoryId = resolved?.let {
+                            LimitEngine.findCategoryForPackage(store.state.value.config, it, appContext.packageName, launchers)?.id
+                        }
                     )
                     if (flushed != null) {
                         store.appendDelta(flushed)
@@ -183,8 +200,16 @@ class MonitorController private constructor(context: Context) {
             }
 
             if (screenInteractive) {
-                val activeCatId = currentPackage?.let { LimitEngine.findCategoryForPackage(store.state.value.config, it)?.id }
-                accumulator.account(nowElapsed, currentPackage, today, isManagedPackage(currentPackage), activeCatId)
+                val activeCatId = currentPackage?.let {
+                    LimitEngine.findCategoryForPackage(store.state.value.config, it, appContext.packageName, launchers)?.id
+                }
+                accumulator.account(
+                    nowElapsed,
+                    currentPackage,
+                    today,
+                    isTrackedPackage(currentPackage, launchers),
+                    activeCatId
+                )
             }
             if (nowElapsed - lastFlushElapsedMs >= FLUSH_INTERVAL_MS) {
                 val flushed = accumulator.flushIfReady(minWholeSeconds = 5, nowWallMs = nowWall, force = false)
@@ -264,8 +289,18 @@ class MonitorController private constructor(context: Context) {
             val nowElapsed = SystemClock.elapsedRealtime()
             val nowWall = System.currentTimeMillis()
             val today = LocalStore.currentRomeDayKey(nowWall)
+            val launchers = currentLauncherPackages(nowElapsed)
             if (screenInteractive) {
-                accumulator.account(nowElapsed, currentPackage, today, isManagedPackage(currentPackage))
+                val activeCatId = currentPackage?.let {
+                    LimitEngine.findCategoryForPackage(store.state.value.config, it, appContext.packageName, launchers)?.id
+                }
+                accumulator.account(
+                    nowElapsed,
+                    currentPackage,
+                    today,
+                    isTrackedPackage(currentPackage, launchers),
+                    activeCatId
+                )
             }
             val flushed = accumulator.flushIfReady(minWholeSeconds = 1, nowWallMs = nowWall, force = true)
             if (flushed != null) {
@@ -278,14 +313,14 @@ class MonitorController private constructor(context: Context) {
     private fun evaluateLocked(packageName: String, dayKey: String, nowWallMs: Long): BlockDecision {
         val snap = store.state.value
         val config = snap.config
-        val category = LimitEngine.findCategoryForPackage(config, packageName)
-        val managed = !LimitEngine.isExemptPackage(packageName, appContext.packageName) &&
-            LimitEngine.isManagedPackage(config, packageName)
+        val launchers = currentLauncherPackages()
+        val category = LimitEngine.findCategoryForPackage(config, packageName, appContext.packageName, launchers)
+        val tracked = isTrackedPackage(packageName, launchers)
         if (packageName == currentPackage) {
-            isCategorizedForeground = managed
+            isCategorizedForeground = tracked
             store.setActiveForeground(
-                packageName = if (managed) packageName else null,
-                categoryName = if (managed) category?.name else null
+                packageName = if (tracked) packageName else null,
+                categoryName = if (tracked) category?.name else null
             )
         }
 
@@ -303,7 +338,9 @@ class MonitorController private constructor(context: Context) {
             dayOfWeek = dayOfWeek,
             remoteTotals = snap.remoteTotals,
             unsyncedLocalDeltas = unsynced,
-            localDeviceId = snap.deviceId
+            localDeviceId = snap.deviceId,
+            selfPackageName = appContext.packageName,
+            launcherPackages = launchers
         )
 
         val decision = LimitEngine.evaluatePackage(
@@ -312,7 +349,8 @@ class MonitorController private constructor(context: Context) {
             summary = summary,
             dayOfWeek = dayOfWeek,
             minuteOfDay = minuteOfDay,
-            selfPackageName = appContext.packageName
+            selfPackageName = appContext.packageName,
+            launcherPackages = launchers
         )
         if (decision.blocked && preview != null) {
             val flushed = accumulator.flushIfReady(minWholeSeconds = 1, nowWallMs = nowWallMs, force = true)
@@ -325,12 +363,13 @@ class MonitorController private constructor(context: Context) {
 
     private fun applyDecision(decision: BlockDecision, action: OverlayAction) {
         applyOverlayAction(action)
-        if (!decision.blocked && decision.warning && decision.categoryId != null && decision.remainingSeconds != null) {
+        if (!decision.blocked && decision.warning && decision.remainingSeconds != null) {
             val dayKey = LocalStore.currentRomeDayKey()
-            if (store.shouldSendWarning(dayKey, decision.categoryId)) {
-                store.markWarningSent(dayKey, decision.categoryId)
+            val warnKey = decision.categoryId ?: "__total__"
+            if (store.shouldSendWarning(dayKey, warnKey)) {
+                store.markWarningSent(dayKey, warnKey)
                 sendWarningNotification(
-                    decision.categoryName ?: appContext.getString(R.string.common_category),
+                    decision.categoryName ?: appContext.getString(R.string.widget_section_total),
                     decision.remainingSeconds
                 )
             }
@@ -458,6 +497,7 @@ class MonitorController private constructor(context: Context) {
         private const val WARNING_CHANNEL_ID = "tempo_famiglia_warnings"
         private const val FLUSH_INTERVAL_MS = 15_000L
         private const val WINDOW_LOOKBACK_MS = 5 * 60 * 1000L
+        private const val LAUNCHER_CACHE_TTL_MS = 60_000L
 
         @Volatile
         private var instance: MonitorController? = null

@@ -485,7 +485,7 @@
     <string name="controls_default_category_desc">New or unassigned apps follow this category.</string>
     <string name="controls_default_category_disabled">%1$s (off)</string>
     <string name="controls_default_category_sheet_desc">New or explicitly unassigned apps will follow this category.</string>
-    <string name="controls_default_category_none_desc">Unassigned apps stay free.</string>
+    <string name="controls_default_category_none_desc">No category assigned: they still count toward total and device limits.</string>
     <string name="controls_default_category_cat_disabled">While disabled, it won\'t limit apps that follow it.</string>
     <string name="controls_default_category_saved">Default category set to %1$s.</string>
     <string name="controls_global_limit_header">Total daily limit</string>
@@ -982,4 +982,11 @@
     <string name="history_delete_range_confirm_msg">Daily data from %1$s to %2$s will be permanently deleted on this device and on the server (if connected).</string>
     <string name="history_delete_done">History deleted.</string>
     <string name="history_delete_err_offline">Local history deleted, but the server was unreachable: %1$s</string>
+
+    <!-- Round 27: All foreground apps counted & uncategorized entry -->
+    <string name="stats_uncategorized">Uncategorized</string>
+    <string name="today_uncategorized_desc">Uncategorized apps · count in total and device</string>
+    <string name="detail_subtitle_stats_uncategorized">Viewing usage for uncategorized apps (they count toward total and device limits).</string>
+    <string name="stats_app_uncategorized_badge">Uncategorized</string>
+    <string name="stats_app_always_free_badge">Always free</string>
 </resources>

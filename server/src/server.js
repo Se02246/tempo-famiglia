@@ -1129,9 +1129,13 @@ export function createAppServer({
           bucket.byDevicePackage[deviceId][packageName] = prev + rounded;
 
           // Aggregato storico: registra la categoria effettiva al momento dell'uso
+          const hasExplicitCategoryField = Object.prototype.hasOwnProperty.call(delta, 'categoryId');
           let recordedCatId = null;
           if (typeof delta.categoryId === 'string' && delta.categoryId.trim()) {
-            recordedCatId = delta.categoryId.trim().slice(0, 64);
+            const cleanedCat = delta.categoryId.trim().slice(0, 64);
+            recordedCatId = (cleanedCat === '__none__' || cleanedCat === '__uncategorized__') ? null : cleanedCat;
+          } else if (hasExplicitCategoryField && delta.categoryId === null) {
+            recordedCatId = null;
           } else {
             const cats = Array.isArray(family.config?.categories) ? family.config.categories : [];
             const explicit = cats.find((c) => c && Array.isArray(c.packages) && c.packages.includes(packageName));

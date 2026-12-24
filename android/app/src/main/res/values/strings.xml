@@ -485,7 +485,7 @@
     <string name="controls_default_category_desc">Le app nuove o senza categoria seguono questa categoria.</string>
     <string name="controls_default_category_disabled">%1$s (disattiva)</string>
     <string name="controls_default_category_sheet_desc">Le app nuove o senza assegnazione esplicita seguiranno questa categoria.</string>
-    <string name="controls_default_category_none_desc">Le app non assegnate restano libere.</string>
+    <string name="controls_default_category_none_desc">Nessuna categoria assegnata: contano comunque nel limite totale e dispositivo.</string>
     <string name="controls_default_category_cat_disabled">Finché è disattiva non limiterà le app che la seguono.</string>
     <string name="controls_default_category_saved">Categoria predefinita impostata su %1$s.</string>
     <string name="controls_global_limit_header">Limite giornaliero totale</string>
@@ -982,4 +982,11 @@
     <string name="history_delete_range_confirm_msg">I dati giornalieri dal %1$s al %2$s verranno eliminati definitivamente sul dispositivo e sul server (se collegato).</string>
     <string name="history_delete_done">Storico eliminato.</string>
     <string name="history_delete_err_offline">Storico locale eliminato, ma il server non era raggiungibile: %1$s</string>
+
+    <!-- Round 27: All foreground apps counted & uncategorized entry -->
+    <string name="stats_uncategorized">Senza categoria</string>
+    <string name="today_uncategorized_desc">App senza categoria · contano in totale e dispositivo</string>
+    <string name="detail_subtitle_stats_uncategorized">Stai visualizzando l\'uso delle app senza categoria (contano nel limite totale e dispositivo).</string>
+    <string name="stats_app_uncategorized_badge">Senza categoria</string>
+    <string name="stats_app_always_free_badge">Sempre libera</string>
 </resources>

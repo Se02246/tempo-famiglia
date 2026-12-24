@@ -242,7 +242,8 @@ data class DailySummary(
     val blockedPackages: Set<String>,
     val globalCountedSeconds: Int = totalSeconds,
     val currentDeviceCountedSeconds: Int = currentDeviceUsedSeconds,
-    val byDeviceCountedSeconds: Map<String, Int> = byDeviceSeconds
+    val byDeviceCountedSeconds: Map<String, Int> = byDeviceSeconds,
+    val uncategorizedSeconds: Int = 0
 )
 
 data class HistoryDay(

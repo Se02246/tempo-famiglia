@@ -58,6 +58,19 @@ class AppRepository private constructor(context: Context) {
     private val iconCache = LruCache<String, Bitmap>(64)
     @Volatile
     private var lastStatsFetchMs: Long = 0L
+    @Volatile
+    private var cachedLauncherPackages: Set<String> = emptySet()
+    @Volatile
+    private var lastLauncherQueryMs: Long = 0L
+
+    private fun getLauncherPackages(): Set<String> {
+        val now = System.currentTimeMillis()
+        if (lastLauncherQueryMs == 0L || now - lastLauncherQueryMs >= 60_000L) {
+            cachedLauncherPackages = store.queryLauncherPackageNames()
+            lastLauncherQueryMs = now
+        }
+        return cachedLauncherPackages
+    }
 
     fun currentSummary(snapshot: StoreSnapshot = store.state.value): DailySummary {
         val dayKey = LocalStore.currentRomeDayKey()
@@ -68,7 +81,9 @@ class AppRepository private constructor(context: Context) {
             dayOfWeek = dayOfWeek,
             remoteTotals = snapshot.remoteTotals,
             unsyncedLocalDeltas = snapshot.deltas.filter { !it.synced },
-            localDeviceId = snapshot.deviceId
+            localDeviceId = snapshot.deviceId,
+            selfPackageName = appContext.packageName,
+            launcherPackages = getLauncherPackages()
         )
     }
 
@@ -578,10 +593,15 @@ class AppRepository private constructor(context: Context) {
             currentStatsReportForRange(fromKey!!, toKey!!, snap)
         }
         val filtered = StatsEngine.filterReport(baseReport, categoryIdFilter, deviceIdFilter)
+        val uncategorizedLabel = appContext.getString(R.string.stats_uncategorized)
         val catResolver: (String) -> String = { catId ->
-            snap.config.categories.firstOrNull { it.id == catId }?.name
-                ?: filtered.byCategory[catId]?.name
-                ?: catId
+            if (catId == StatsEngine.UNCATEGORIZED_CATEGORY_ID) {
+                uncategorizedLabel
+            } else {
+                snap.config.categories.firstOrNull { it.id == catId }?.name
+                    ?: filtered.byCategory[catId]?.name
+                    ?: catId
+            }
         }
         val devResolver: (String) -> String = { devId ->
             filtered.byDevice[devId]?.deviceName
@@ -590,9 +610,9 @@ class AppRepository private constructor(context: Context) {
         }
         val appResolver: (String) -> String = { pkg -> getAppLabel(pkg) }
         val payload = if (format.equals("csv", ignoreCase = true)) {
-            StatsEngine.exportToCsv(filtered, catResolver, devResolver, appResolver)
+            StatsEngine.exportToCsv(filtered, catResolver, devResolver, appResolver, uncategorizedLabel)
         } else {
-            StatsEngine.exportToJson(filtered, System.currentTimeMillis(), catResolver, devResolver, appResolver)
+            StatsEngine.exportToJson(filtered, System.currentTimeMillis(), catResolver, devResolver, appResolver, uncategorizedLabel)
         }
         payload to false
     }
@@ -853,7 +873,7 @@ class AppRepository private constructor(context: Context) {
     }
 
     companion object {
-        const val APP_VERSION = "1.21"
+        const val APP_VERSION = "1.22"
 
         @Volatile
         private var instance: AppRepository? = null

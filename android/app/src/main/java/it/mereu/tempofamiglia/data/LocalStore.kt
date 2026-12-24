@@ -2,6 +2,7 @@ package it.mereu.tempofamiglia.data
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import it.mereu.tempofamiglia.domain.DailyUsageRecord
 import it.mereu.tempofamiglia.domain.DeviceInfo
@@ -1069,8 +1070,10 @@ class LocalStore(context: Context) {
             for (d in snap.deltas) {
                 if (d.dayKey == day) {
                     total += d.seconds
-                    val cat = LimitEngine.findCategoryForPackage(snap.config, d.packageName)
-                    if (cat != null) byCat[cat.id] = (byCat[cat.id] ?: 0) + d.seconds
+                    val catId = d.categoryId
+                        ?: LimitEngine.findCategoryForPackage(snap.config, d.packageName)?.id
+                        ?: StatsEngine.UNCATEGORIZED_CATEGORY_ID
+                    byCat[catId] = (byCat[catId] ?: 0) + d.seconds
                 }
             }
             if (day == snap.todayDayKey && snap.remoteTotals?.dayKey == day) {
@@ -1109,6 +1112,26 @@ class LocalStore(context: Context) {
             .mapNotNull { it.activityInfo?.packageName }
             .filter { it.isNotBlank() && it != appContext.packageName }
             .toSet()
+    }.getOrElse { emptySet() }
+
+    fun queryLauncherPackageNames(): Set<String> = runCatching {
+        val pm = appContext.packageManager
+        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+        }
+        val result = mutableSetOf<String>()
+        pm.queryIntentActivities(homeIntent, 0).forEach { ri ->
+            val pkg = ri.activityInfo?.packageName
+            if (!pkg.isNullOrBlank() && pkg != appContext.packageName && pkg != "android") {
+                result.add(pkg)
+            }
+        }
+        pm.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName?.let { pkg ->
+            if (pkg.isNotBlank() && pkg != appContext.packageName && pkg != "android") {
+                result.add(pkg)
+            }
+        }
+        result.toSet()
     }.getOrElse { emptySet() }
 
     private fun loadConfigFromFile(

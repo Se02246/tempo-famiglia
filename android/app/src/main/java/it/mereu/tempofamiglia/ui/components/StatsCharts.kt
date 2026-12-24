@@ -225,6 +225,7 @@ fun InteractiveStatsChart(
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
     val emptyBarColor = MaterialTheme.colorScheme.surfaceContainerHighest
     val uncategorizedColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+    val uncategorizedLabel = stringResource(R.string.stats_uncategorized)
     val scrubLineColor = primary.copy(alpha = 0.25f)
 
     if (points.isEmpty()) {
@@ -521,7 +522,8 @@ fun InteractiveStatsChart(
                                         if (segSecs <= 0) return@forEach
                                         catSum += segSecs
                                         val segH = (segSecs.toFloat() / pt.totalSeconds.toFloat()) * totalBarH
-                                        val segColor = (categoryColors[catId] ?: barColor).copy(alpha = alpha)
+                                        val fallbackSegColor = if (catId == StatsEngine.UNCATEGORIZED_CATEGORY_ID) uncategorizedColor else barColor
+                                        val segColor = (categoryColors[catId] ?: fallbackSegColor).copy(alpha = alpha)
                                         drawRect(
                                             color = segColor,
                                             topLeft = Offset(x, (curBottom - segH).coerceAtLeast(topY)),
@@ -728,8 +730,9 @@ fun InteractiveStatsChart(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         topCats.forEach { (catId, secs) ->
-                            val cName = categoryNames[catId] ?: catId
-                            val cColor = categoryColors[catId] ?: primary
+                            val isUncat = catId == StatsEngine.UNCATEGORIZED_CATEGORY_ID
+                            val cName = categoryNames[catId] ?: if (isUncat) uncategorizedLabel else catId
+                            val cColor = categoryColors[catId] ?: if (isUncat) uncategorizedColor else primary
                             Surface(
                                 shape = CircleShape,
                                 color = ext.cardContainer,
@@ -836,8 +839,9 @@ fun InteractiveStatsChart(
             ) {
                 if (stackedByCategory && stackedLegendEntries.isNotEmpty()) {
                     stackedLegendEntries.forEach { (catId, secs) ->
-                        val cName = categoryNames[catId] ?: catId
-                        val cColor = categoryColors[catId] ?: primary
+                        val isUncat = catId == StatsEngine.UNCATEGORIZED_CATEGORY_ID
+                        val cName = categoryNames[catId] ?: if (isUncat) uncategorizedLabel else catId
+                        val cColor = categoryColors[catId] ?: if (isUncat) uncategorizedColor else primary
                         val pct = if (totalSeconds > 0) ((secs * 100f) / totalSeconds).toInt() else 0
                         Row(
                             modifier = if (onOpenCategory != null) {

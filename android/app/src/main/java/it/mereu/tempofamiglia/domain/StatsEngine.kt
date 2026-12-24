@@ -106,6 +106,8 @@ data class StatsReport(
 object StatsEngine {
     val RETENTION_DAYS: Int? = null
     const val MAX_SPAN_DAYS = 3660
+    const val UNCATEGORIZED_CATEGORY_ID = "__uncategorized__"
+    const val DEFAULT_UNCATEGORIZED_NAME = "Senza categoria"
     private const val ESTIMATED_BYTES_PER_RECORD = 115L
     private val DAY_KEY_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
 
@@ -240,7 +242,8 @@ object StatsEngine {
         toKey: String,
         allTime: Boolean,
         isLocalOnly: Boolean,
-        deviceNames: Map<String, String> = emptyMap()
+        deviceNames: Map<String, String> = emptyMap(),
+        uncategorizedLabel: String = DEFAULT_UNCATEGORIZED_NAME
     ): StatsReport {
         val validRecords = normalizeRecords(records)
         val earliest = validRecords.minOfOrNull { it.dayKey }
@@ -300,17 +303,21 @@ object StatsEngine {
             pkgAgg.byDay[r.dayKey] = (pkgAgg.byDay[r.dayKey] ?: 0) + r.seconds
             pkgAgg.byDevice[r.deviceId] = (pkgAgg.byDevice[r.deviceId] ?: 0) + r.seconds
 
-            if (r.categoryId != null) {
-                dAgg.byCategory[r.categoryId] = (dAgg.byCategory[r.categoryId] ?: 0) + r.seconds
-                devAgg.byCategory[r.categoryId] = (devAgg.byCategory[r.categoryId] ?: 0) + r.seconds
-                val catAgg = byCat.getOrPut(r.categoryId) {
-                    MutableCategoryAgg(r.categoryId, catNameMap[r.categoryId] ?: r.categoryId)
-                }
-                catAgg.total += r.seconds
-                catAgg.byDay[r.dayKey] = (catAgg.byDay[r.dayKey] ?: 0) + r.seconds
-                catAgg.byDevice[r.deviceId] = (catAgg.byDevice[r.deviceId] ?: 0) + r.seconds
-                catAgg.byPackage[r.packageName] = (catAgg.byPackage[r.packageName] ?: 0) + r.seconds
+            val effectiveCatId = r.categoryId ?: UNCATEGORIZED_CATEGORY_ID
+            val effectiveCatName = if (r.categoryId != null) {
+                catNameMap[r.categoryId] ?: r.categoryId
+            } else {
+                uncategorizedLabel
             }
+            dAgg.byCategory[effectiveCatId] = (dAgg.byCategory[effectiveCatId] ?: 0) + r.seconds
+            devAgg.byCategory[effectiveCatId] = (devAgg.byCategory[effectiveCatId] ?: 0) + r.seconds
+            val catAgg = byCat.getOrPut(effectiveCatId) {
+                MutableCategoryAgg(effectiveCatId, effectiveCatName)
+            }
+            catAgg.total += r.seconds
+            catAgg.byDay[r.dayKey] = (catAgg.byDay[r.dayKey] ?: 0) + r.seconds
+            catAgg.byDevice[r.deviceId] = (catAgg.byDevice[r.deviceId] ?: 0) + r.seconds
+            catAgg.byPackage[r.packageName] = (catAgg.byPackage[r.packageName] ?: 0) + r.seconds
         }
 
         val previousPeriod = if (!allTime && keys.isNotEmpty()) {
@@ -330,9 +337,8 @@ object StatsEngine {
                 prevTotal += r.seconds
                 prevByDev[r.deviceId] = (prevByDev[r.deviceId] ?: 0) + r.seconds
                 prevByPkg[r.packageName] = (prevByPkg[r.packageName] ?: 0) + r.seconds
-                if (r.categoryId != null) {
-                    prevByCat[r.categoryId] = (prevByCat[r.categoryId] ?: 0) + r.seconds
-                }
+                val effectiveCatId = r.categoryId ?: UNCATEGORIZED_CATEGORY_ID
+                prevByCat[effectiveCatId] = (prevByCat[effectiveCatId] ?: 0) + r.seconds
             }
             PreviousPeriodStats(
                 fromKey = prevFrom,
@@ -387,7 +393,9 @@ object StatsEngine {
     private fun sliceReportAllTime(report: StatsReport): StatsReport {
         if (report.records.isNotEmpty()) {
             val devNames = report.byDevice.mapValues { it.value.deviceName }
-            val dummyCats = report.byCategory.values.map { CategoryRule(id = it.categoryId, name = it.name) }
+            val dummyCats = report.byCategory.values
+                .filter { it.categoryId != UNCATEGORIZED_CATEGORY_ID }
+                .map { CategoryRule(id = it.categoryId, name = it.name) }
             val cfg = FamilyConfig(categories = dummyCats)
             return buildReportFromRecords(
                 records = report.records,
@@ -399,7 +407,8 @@ object StatsEngine {
                 toKey = report.todayKey,
                 allTime = true,
                 isLocalOnly = report.isLocalOnly,
-                deviceNames = devNames
+                deviceNames = devNames,
+                uncategorizedLabel = report.byCategory[UNCATEGORIZED_CATEGORY_ID]?.name ?: DEFAULT_UNCATEGORIZED_NAME
             )
         }
         return report.copy(allTime = true, previousPeriod = null)
@@ -411,7 +420,9 @@ object StatsEngine {
         }
         if (report.records.isNotEmpty()) {
             val devNames = report.byDevice.mapValues { it.value.deviceName }
-            val dummyCats = report.byCategory.values.map { CategoryRule(id = it.categoryId, name = it.name) }
+            val dummyCats = report.byCategory.values
+                .filter { it.categoryId != UNCATEGORIZED_CATEGORY_ID }
+                .map { CategoryRule(id = it.categoryId, name = it.name) }
             val cfg = FamilyConfig(categories = dummyCats)
             return buildReportFromRecords(
                 records = report.records,
@@ -423,7 +434,8 @@ object StatsEngine {
                 toKey = toKey,
                 allTime = false,
                 isLocalOnly = report.isLocalOnly,
-                deviceNames = devNames
+                deviceNames = devNames,
+                uncategorizedLabel = report.byCategory[UNCATEGORIZED_CATEGORY_ID]?.name ?: DEFAULT_UNCATEGORIZED_NAME
             )
         }
         val keys = dayKeysBetween(fromKey, toKey)
@@ -468,7 +480,9 @@ object StatsEngine {
         val toKey = targetKeys.lastOrNull() ?: report.todayKey
         if (report.records.isNotEmpty()) {
             val devNames = report.byDevice.mapValues { it.value.deviceName }
-            val dummyCats = report.byCategory.values.map { CategoryRule(id = it.categoryId, name = it.name) }
+            val dummyCats = report.byCategory.values
+                .filter { it.categoryId != UNCATEGORIZED_CATEGORY_ID }
+                .map { CategoryRule(id = it.categoryId, name = it.name) }
             val cfg = FamilyConfig(categories = dummyCats)
             return buildReportFromRecords(
                 records = report.records,
@@ -480,7 +494,8 @@ object StatsEngine {
                 toKey = toKey,
                 allTime = false,
                 isLocalOnly = report.isLocalOnly,
-                deviceNames = devNames
+                deviceNames = devNames,
+                uncategorizedLabel = report.byCategory[UNCATEGORIZED_CATEGORY_ID]?.name ?: DEFAULT_UNCATEGORIZED_NAME
             )
         }
         val keySet = targetKeys.toSet()
@@ -532,11 +547,19 @@ object StatsEngine {
         val byDev = mutableMapOf<String, MutableDeviceAgg>()
         val byPkg = mutableMapOf<String, MutablePackageAgg>()
 
+        val normalizedDays = mutableListOf<DayStatsEntry>()
         for (d in filteredDays) {
             total += d.totalSeconds
-            d.byCategory.forEach { (k, v) ->
+            val dayByCat = d.byCategory.toMutableMap()
+            val catSum = dayByCat.values.sum()
+            if (d.totalSeconds > catSum && !dayByCat.containsKey(UNCATEGORIZED_CATEGORY_ID)) {
+                dayByCat[UNCATEGORIZED_CATEGORY_ID] = d.totalSeconds - catSum
+            }
+            normalizedDays.add(d.copy(byCategory = dayByCat))
+            dayByCat.forEach { (k, v) ->
                 val src = report.byCategory[k]
-                val agg = byCat.getOrPut(k) { MutableCategoryAgg(k, src?.name ?: k) }
+                val fallbackName = if (k == UNCATEGORIZED_CATEGORY_ID) DEFAULT_UNCATEGORIZED_NAME else k
+                val agg = byCat.getOrPut(k) { MutableCategoryAgg(k, src?.name ?: fallbackName) }
                 agg.total += v
                 agg.byDay[d.dayKey] = (agg.byDay[d.dayKey] ?: 0) + v
             }
@@ -555,10 +578,10 @@ object StatsEngine {
         }
         return StatsReport(
             todayKey = report.todayKey,
-            days = filteredDays.size,
+            days = normalizedDays.size,
             isLocalOnly = report.isLocalOnly,
             totalSeconds = total,
-            daysList = filteredDays,
+            daysList = normalizedDays,
             byCategory = byCat.mapValues { (cid, agg) ->
                 val orig = report.byCategory[cid]
                 CategoryStatsEntry(cid, agg.name, agg.total, agg.byDay, orig?.byDevice ?: emptyMap(), orig?.byPackage ?: emptyMap())
@@ -588,11 +611,13 @@ object StatsEngine {
         if (categoryId == null && deviceId == null) return report
         if (report.records.isNotEmpty()) {
             val filteredRecords = report.records.filter { r ->
-                (categoryId == null || r.categoryId == categoryId) &&
+                (categoryId == null || (r.categoryId ?: UNCATEGORIZED_CATEGORY_ID) == categoryId) &&
                     (deviceId == null || r.deviceId == deviceId)
             }
             val devNames = report.byDevice.mapValues { it.value.deviceName }
-            val dummyCats = report.byCategory.values.map { CategoryRule(id = it.categoryId, name = it.name) }
+            val dummyCats = report.byCategory.values
+                .filter { it.categoryId != UNCATEGORIZED_CATEGORY_ID }
+                .map { CategoryRule(id = it.categoryId, name = it.name) }
             val cfg = FamilyConfig(categories = dummyCats)
             val rebuilt = buildReportFromRecords(
                 records = filteredRecords,
@@ -604,7 +629,8 @@ object StatsEngine {
                 toKey = report.toKey.ifBlank { report.todayKey },
                 allTime = report.allTime,
                 isLocalOnly = report.isLocalOnly,
-                deviceNames = devNames
+                deviceNames = devNames,
+                uncategorizedLabel = report.byCategory[UNCATEGORIZED_CATEGORY_ID]?.name ?: DEFAULT_UNCATEGORIZED_NAME
             )
             return rebuilt.copy(earliestDayKey = report.earliestDayKey)
         }
@@ -908,7 +934,8 @@ object StatsEngine {
         report: StatsReport,
         categoryNameResolver: (String) -> String = { report.byCategory[it]?.name ?: it },
         deviceNameResolver: (String) -> String = { report.byDevice[it]?.deviceName ?: it },
-        appNameResolver: (String) -> String = { it }
+        appNameResolver: (String) -> String = { it },
+        uncategorizedLabel: String = DEFAULT_UNCATEGORIZED_NAME
     ): String {
         val sb = StringBuilder()
         sb.append("date,device_id,device_name,category_id,category_name,package_name,app_name,seconds,minutes\n")
@@ -916,7 +943,7 @@ object StatsEngine {
         for (r in sorted) {
             val devName = deviceNameResolver(r.deviceId)
             val catId = r.categoryId ?: ""
-            val catName = r.categoryId?.let { categoryNameResolver(it) } ?: ""
+            val catName = r.categoryId?.let { categoryNameResolver(it) } ?: uncategorizedLabel
             val appName = appNameResolver(r.packageName)
             val mins = "%.2f".format(java.util.Locale.US, r.seconds.toDouble() / 60.0)
             sb.append(
@@ -941,7 +968,8 @@ object StatsEngine {
         exportedAtMs: Long,
         categoryNameResolver: (String) -> String = { report.byCategory[it]?.name ?: it },
         deviceNameResolver: (String) -> String = { report.byDevice[it]?.deviceName ?: it },
-        appNameResolver: (String) -> String = { it }
+        appNameResolver: (String) -> String = { it },
+        uncategorizedLabel: String = DEFAULT_UNCATEGORIZED_NAME
     ): String {
         val sorted = report.records.sortedWith(compareBy({ it.dayKey }, { it.deviceId }, { it.packageName }))
         val sb = StringBuilder()
@@ -956,7 +984,7 @@ object StatsEngine {
         sorted.forEachIndexed { idx, r ->
             val devName = deviceNameResolver(r.deviceId)
             val catIdJson = r.categoryId?.let { escapeJsonString(it) } ?: "null"
-            val catNameJson = r.categoryId?.let { escapeJsonString(categoryNameResolver(it)) } ?: "null"
+            val catNameJson = escapeJsonString(r.categoryId?.let { categoryNameResolver(it) } ?: uncategorizedLabel)
             val appName = appNameResolver(r.packageName)
             val mins = "%.2f".format(java.util.Locale.US, r.seconds.toDouble() / 60.0)
             sb.append("    {\n")

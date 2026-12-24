@@ -222,26 +222,66 @@ export function migrateFamilyHistory(family) {
   for (const bucket of Object.values(family.usageByDay)) {
     if (!bucket || typeof bucket !== 'object') continue;
     const legacy = bucket.byDevicePackage;
-    if (!legacy || typeof legacy !== 'object') continue;
-    for (const [devId, pkgMap] of Object.entries(legacy)) {
-      if (!pkgMap || typeof pkgMap !== 'object') continue;
-      for (const [pkg, rawSecs] of Object.entries(pkgMap)) {
-        const secs = Number.isFinite(rawSecs) && rawSecs > 0 ? Math.round(rawSecs) : 0;
-        if (secs <= 0) continue;
-        const existing = bucket.byDevicePackageCategory?.[devId]?.[pkg];
-        if (existing && typeof existing === 'object' && Object.keys(existing).length > 0) {
-          continue;
+    const catBuckets = bucket.byDevicePackageCategory;
+
+    // 1) Legacy/missing or partial reconciliation: byDevicePackage -> byDevicePackageCategory
+    if (legacy && typeof legacy === 'object') {
+      for (const [devId, pkgMap] of Object.entries(legacy)) {
+        if (!pkgMap || typeof pkgMap !== 'object') continue;
+        for (const [pkg, rawSecs] of Object.entries(pkgMap)) {
+          const secs = Number.isFinite(rawSecs) && rawSecs > 0 ? Math.round(rawSecs) : 0;
+          if (secs <= 0) continue;
+          const existing = bucket.byDevicePackageCategory?.[devId]?.[pkg];
+          if (!existing || typeof existing !== 'object' || Object.keys(existing).length === 0) {
+            const catId = resolveCategoryForMigration(family.config, pkg);
+            const catKey = catId || '__none__';
+            if (!bucket.byDevicePackageCategory || typeof bucket.byDevicePackageCategory !== 'object') {
+              bucket.byDevicePackageCategory = {};
+            }
+            if (!bucket.byDevicePackageCategory[devId] || typeof bucket.byDevicePackageCategory[devId] !== 'object') {
+              bucket.byDevicePackageCategory[devId] = {};
+            }
+            bucket.byDevicePackageCategory[devId][pkg] = { [catKey]: secs };
+            changed = true;
+          } else {
+            let catSum = 0;
+            for (const v of Object.values(existing)) {
+              if (Number.isFinite(v) && v > 0) catSum += Math.round(v);
+            }
+            if (catSum < secs) {
+              const catId = resolveCategoryForMigration(family.config, pkg);
+              const catKey = catId || '__none__';
+              existing[catKey] = Number(existing[catKey] || 0) + (secs - catSum);
+              changed = true;
+            }
+          }
         }
-        const catId = resolveCategoryForMigration(family.config, pkg);
-        const catKey = catId || '__none__';
-        if (!bucket.byDevicePackageCategory || typeof bucket.byDevicePackageCategory !== 'object') {
-          bucket.byDevicePackageCategory = {};
+      }
+    }
+
+    // 2) Reverse reconciliation: byDevicePackageCategory -> byDevicePackage
+    if (catBuckets && typeof catBuckets === 'object') {
+      for (const [devId, pkgMap] of Object.entries(catBuckets)) {
+        if (!pkgMap || typeof pkgMap !== 'object') continue;
+        for (const [pkg, catMap] of Object.entries(pkgMap)) {
+          if (!catMap || typeof catMap !== 'object') continue;
+          let catSum = 0;
+          for (const v of Object.values(catMap)) {
+            if (Number.isFinite(v) && v > 0) catSum += Math.round(v);
+          }
+          if (catSum <= 0) continue;
+          if (!bucket.byDevicePackage || typeof bucket.byDevicePackage !== 'object') {
+            bucket.byDevicePackage = {};
+          }
+          if (!bucket.byDevicePackage[devId] || typeof bucket.byDevicePackage[devId] !== 'object') {
+            bucket.byDevicePackage[devId] = {};
+          }
+          const curLegacy = Number(bucket.byDevicePackage[devId][pkg] || 0);
+          if (curLegacy < catSum) {
+            bucket.byDevicePackage[devId][pkg] = catSum;
+            changed = true;
+          }
         }
-        if (!bucket.byDevicePackageCategory[devId] || typeof bucket.byDevicePackageCategory[devId] !== 'object') {
-          bucket.byDevicePackageCategory[devId] = {};
-        }
-        bucket.byDevicePackageCategory[devId][pkg] = { [catKey]: secs };
-        changed = true;
       }
     }
   }

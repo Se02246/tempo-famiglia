@@ -670,12 +670,14 @@ fun TodayScreen(
             }
 
             // LIVELLO 3: Categorie — barre fini
+            val uncategorizedLabel = stringResource(R.string.stats_uncategorized)
+            val uncategorizedColor = Color(0xFF607D8B)
             SectionHeader(
                 title = stringResource(R.string.hierarchy_level_3_categories),
                 scopeLabel = stringResource(R.string.today_categories_scope)
             )
 
-            if (summary.byCategory.isEmpty()) {
+            if (summary.byCategory.isEmpty() && summary.uncategorizedSeconds <= 0) {
                 SurfaceCard {
                     Text(
                         stringResource(R.string.today_categories_empty),
@@ -798,6 +800,48 @@ fun TodayScreen(
                             }
                         }
                     }
+
+                    if (summary.uncategorizedSeconds > 0) {
+                        SurfaceCard(
+                            modifier = Modifier.clickable {
+                                onOpenDetail(StatsDestination.Category(StatsEngine.UNCATEGORIZED_CATEGORY_ID))
+                            }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CategoryIconBadge(iconKey = "other", colorHex = "#607D8B", size = 38.dp)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            uncategorizedLabel,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            stringResource(R.string.today_uncategorized_desc),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text(
+                                        LimitEngine.formatDuration(summary.uncategorizedSeconds),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowRight,
+                                        contentDescription = stringResource(R.string.today_open_category_cd),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                HorizontalUsageBar(progress = 0.15f, color = uncategorizedColor, height = 5.dp)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -807,7 +851,7 @@ fun TodayScreen(
                     topApps.forEachIndexed { idx, appTotal ->
                         val label = remember(appTotal.packageName) { repo.getAppLabel(appTotal.packageName) }
                         val icon = remember(appTotal.packageName) { repo.getAppIconBitmap(appTotal.packageName) }
-                        val catName = appTotal.categoryId?.let { summary.byCategory[it]?.name }
+                        val catName = appTotal.categoryId?.let { summary.byCategory[it]?.name } ?: uncategorizedLabel
                         val limitBadge = appTotal.limitSeconds?.let {
                             stringResource(R.string.today_app_limit_badge, LimitEngine.formatDuration(it))
                         }
@@ -893,13 +937,17 @@ fun TodayScreen(
             }
             SurfaceCard {
                 val primaryColor = MaterialTheme.colorScheme.primary
-                val categoryColors = remember(config.categories, primaryColor) {
-                    config.categories.associate { it.id to parseHexColor(it.colorHex, primaryColor) }
+                val categoryColors = remember(config.categories, primaryColor, uncategorizedColor) {
+                    buildMap {
+                        config.categories.forEach { put(it.id, parseHexColor(it.colorHex, primaryColor)) }
+                        put(StatsEngine.UNCATEGORIZED_CATEGORY_ID, uncategorizedColor)
+                    }
                 }
-                val categoryNames = remember(config.categories, statsReport.byCategory) {
+                val categoryNames = remember(config.categories, statsReport.byCategory, uncategorizedLabel) {
                     buildMap {
                         statsReport.byCategory.forEach { (id, c) -> put(id, c.name) }
                         config.categories.forEach { put(it.id, it.name) }
+                        put(StatsEngine.UNCATEGORIZED_CATEGORY_ID, uncategorizedLabel)
                     }
                 }
                 val deviceNames = remember(snapshot.devices, statsReport.byDevice, snapshot.deviceId, snapshot.deviceName) {

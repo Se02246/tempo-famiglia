@@ -1,5 +1,70 @@
 import { dayKeyToUtcDays, getDayKeysBetween, getLastNDaysKeys, getRomeDayOfWeek, isValidDayKey, shiftDayKey } from './time.js';
 
+export const UNCATEGORIZED_CATEGORY_ID = '__uncategorized__';
+export const UNCATEGORIZED_CATEGORY_NAME = 'Senza categoria';
+
+const ALWAYS_EXEMPT_SYSTEM_PREFIXES = [
+  'it.mereu.tempofamiglia',
+  'android',
+  'com.android.systemui',
+  'com.google.android.packageinstaller',
+  'com.android.packageinstaller',
+  'com.android.permissioncontroller',
+  'com.google.android.permissioncontroller',
+  'com.android.inputmethod',
+  'com.google.android.inputmethod',
+  'com.samsung.android.honeyboard',
+  'com.touchtype.swiftkey',
+  'com.android.keyguard',
+  'com.android.wallpaper',
+  'com.android.settings',
+  'com.samsung.android.settings',
+  'com.android.incallui',
+  'com.android.dialer',
+  'com.samsung.android.dialer',
+  'com.google.android.dialer',
+  'com.android.emergency',
+  'com.google.android.apps.kids',
+  'com.android.launcher',
+  'com.android.launcher2',
+  'com.android.launcher3',
+  'com.google.android.apps.nexuslauncher',
+  'com.sec.android.app.launcher',
+  'com.miui.home',
+  'com.mi.android.globallauncher',
+  'com.huawei.android.launcher',
+  'com.hihonor.android.launcher',
+  'com.oppo.launcher',
+  'com.coloros.launcher',
+  'com.oneplus.launcher',
+  'net.oneplus.launcher',
+  'com.motorola.launcher3',
+  'com.nothing.launcher',
+  'com.sonyericsson.home',
+  'com.asus.launcher',
+  'com.lge.launcher2',
+  'com.lge.launcher3',
+  'com.vivo.launcher',
+  'com.bbk.launcher2',
+  'com.realme.launcher',
+  'com.transsion.XOSLauncher',
+  'com.transsion.hilauncher',
+  'org.lineageos.trebuchet',
+  'com.teslacoilsw.launcher',
+  'ch.deletescape.lawnchair',
+  'app.lawnchair',
+  'com.microsoft.launcher',
+  'com.actionlauncher.playstore',
+  'ginlemon.flowerfree',
+  'com.niagara.launcher',
+  'bitpit.launcher',
+];
+
+export function isAlwaysExemptSystemPackage(pkg) {
+  if (typeof pkg !== 'string' || !pkg.trim()) return true;
+  return ALWAYS_EXEMPT_SYSTEM_PREFIXES.some((prefix) => pkg === prefix || pkg.startsWith(`${prefix}.`));
+}
+
 export function getEffectiveCategoryLimitSeconds(category, config, dayKey, dayOfWeek) {
   if (!category || !category.enabled) return null;
   const perDay = category.perDayLimits && typeof category.perDayLimits === 'object'
@@ -123,10 +188,10 @@ export function computeDayTotals(family, dayKey) {
   };
 
   const isExemptFromGlobal = (pkg, catId) =>
-    exemptSet.has(pkg) || globalExemptPkgSet.has(pkg) || (catId !== null && globalExemptCatSet.has(catId));
+    isAlwaysExemptSystemPackage(pkg) || exemptSet.has(pkg) || globalExemptPkgSet.has(pkg) || (catId !== null && globalExemptCatSet.has(catId));
 
   const isExemptFromDevice = (devId, pkg, catId) => {
-    if (exemptSet.has(pkg)) return true;
+    if (isAlwaysExemptSystemPackage(pkg) || exemptSet.has(pkg)) return true;
     const { catSet, pkgSet } = getDeviceExemptions(devId);
     if (pkgSet.has(pkg)) return true;
     return catId !== null && catSet.has(catId);
@@ -146,6 +211,7 @@ export function computeDayTotals(family, dayKey) {
 
   let totalSeconds = 0;
   let globalCountedSeconds = 0;
+  let uncategorizedSeconds = 0;
   const packageSeconds = {};
   const categorySeconds = {};
   const byDevice = {};
@@ -160,6 +226,7 @@ export function computeDayTotals(family, dayKey) {
       deviceName: family.devices?.[deviceId]?.deviceName || deviceId,
       usedSeconds: 0,
       countedSeconds: 0,
+      uncategorizedSeconds: 0,
       byCategory: {},
       byPackage: {},
     };
@@ -174,6 +241,9 @@ export function computeDayTotals(family, dayKey) {
       if (catId) {
         categorySeconds[catId] = (categorySeconds[catId] || 0) + secs;
         devEntry.byCategory[catId] = (devEntry.byCategory[catId] || 0) + secs;
+      } else {
+        uncategorizedSeconds += secs;
+        devEntry.uncategorizedSeconds += secs;
       }
       if (!isExemptFromGlobal(pkg, catId)) {
         globalCountedSeconds += secs;
@@ -198,6 +268,7 @@ export function computeDayTotals(family, dayKey) {
         deviceName: family.devices?.[devId]?.deviceName || devId,
         usedSeconds: 0,
         countedSeconds: 0,
+        uncategorizedSeconds: 0,
         byCategory: {},
         byPackage: {},
       };
@@ -267,7 +338,9 @@ export function computeDayTotals(family, dayKey) {
     const catId = resolveCategoryId(pkg);
     const catBlocked = catId ? Boolean(byCategory[catId]?.blocked) : false;
     const exemptFromGlobal = isExemptFromGlobal(pkg, catId);
-    const blocked = overrideBlocked || catBlocked || (globalBlocked && !exemptFromGlobal && (catId !== null || limitSeconds !== null));
+    const blocked = !isAlwaysExemptSystemPackage(pkg) && (
+      overrideBlocked || catBlocked || (globalBlocked && !exemptFromGlobal)
+    );
     if (blocked) {
       blockedPackagesSet.add(pkg);
     }
@@ -285,6 +358,7 @@ export function computeDayTotals(family, dayKey) {
     resetVersion: Number(dayBucket.resetVersion || 0),
     resetAtMs: Number(dayBucket.resetAtMs || 0),
     totalSeconds,
+    uncategorizedSeconds,
     globalCountedSeconds,
     globalLimitSeconds,
     globalExtraSeconds,
@@ -309,6 +383,9 @@ export function computeHistory7Days(family, todayKey) {
     const byCategorySeconds = {};
     for (const [catId, entry] of Object.entries(totals.byCategory)) {
       byCategorySeconds[catId] = entry.usedSeconds;
+    }
+    if (totals.uncategorizedSeconds > 0) {
+      byCategorySeconds[UNCATEGORIZED_CATEGORY_ID] = totals.uncategorizedSeconds;
     }
     return {
       dayKey,
@@ -460,7 +537,7 @@ export function computeRangeStats(family, todayKey, options = {}) {
     if (!byCategory[catId]) {
       byCategory[catId] = {
         categoryId: catId,
-        name: categoryNameMap.get(catId) || catId,
+        name: catId === UNCATEGORIZED_CATEGORY_ID ? UNCATEGORIZED_CATEGORY_NAME : (categoryNameMap.get(catId) || catId),
         totalSeconds: 0,
         byDay: {},
         byDevice: {},
@@ -530,15 +607,14 @@ export function computeRangeStats(family, todayKey, options = {}) {
       pObj.byDay[dayKey] = (pObj.byDay[dayKey] || 0) + r.secs;
       pObj.byDevice[r.devId] = (pObj.byDevice[r.devId] || 0) + r.secs;
 
-      if (r.catId) {
-        dayEntry.byCategory[r.catId] = (dayEntry.byCategory[r.catId] || 0) + r.secs;
-        dObj.byCategory[r.catId] = (dObj.byCategory[r.catId] || 0) + r.secs;
-        const cObj = ensureCat(r.catId);
-        cObj.totalSeconds += r.secs;
-        cObj.byDay[dayKey] = (cObj.byDay[dayKey] || 0) + r.secs;
-        cObj.byDevice[r.devId] = (cObj.byDevice[r.devId] || 0) + r.secs;
-        cObj.byPackage[r.pkg] = (cObj.byPackage[r.pkg] || 0) + r.secs;
-      }
+      const effectiveCatId = r.catId || UNCATEGORIZED_CATEGORY_ID;
+      dayEntry.byCategory[effectiveCatId] = (dayEntry.byCategory[effectiveCatId] || 0) + r.secs;
+      dObj.byCategory[effectiveCatId] = (dObj.byCategory[effectiveCatId] || 0) + r.secs;
+      const cObj = ensureCat(effectiveCatId);
+      cObj.totalSeconds += r.secs;
+      cObj.byDay[dayKey] = (cObj.byDay[dayKey] || 0) + r.secs;
+      cObj.byDevice[r.devId] = (cObj.byDevice[r.devId] || 0) + r.secs;
+      cObj.byPackage[r.pkg] = (cObj.byPackage[r.pkg] || 0) + r.secs;
     }
     daysList.push(dayEntry);
   }
@@ -563,9 +639,8 @@ export function computeRangeStats(family, todayKey, options = {}) {
         prevTotal += r.secs;
         prevByDevice[r.devId] = (prevByDevice[r.devId] || 0) + r.secs;
         prevByPackage[r.pkg] = (prevByPackage[r.pkg] || 0) + r.secs;
-        if (r.catId) {
-          prevByCategory[r.catId] = (prevByCategory[r.catId] || 0) + r.secs;
-        }
+        const effectiveCatId = r.catId || UNCATEGORIZED_CATEGORY_ID;
+        prevByCategory[effectiveCatId] = (prevByCategory[effectiveCatId] || 0) + r.secs;
       }
       prevDailyTotals.push(dayTotal);
     }
@@ -623,7 +698,7 @@ export function exportStatsToCsv(statsReport, family) {
   for (const r of sorted) {
     const devName = family?.devices?.[r.deviceId]?.deviceName || r.deviceId;
     const catId = r.categoryId || '';
-    const catName = r.categoryId ? (categoryNameMap.get(r.categoryId) || r.categoryId) : '';
+    const catName = r.categoryId ? (categoryNameMap.get(r.categoryId) || r.categoryId) : UNCATEGORIZED_CATEGORY_NAME;
     const minutes = (r.seconds / 60).toFixed(2);
     rows.push(
       [
@@ -655,7 +730,7 @@ export function exportStatsToJson(statsReport, family, exportedAtMs = Date.now()
       deviceId: r.deviceId,
       deviceName: family?.devices?.[r.deviceId]?.deviceName || r.deviceId,
       categoryId: r.categoryId || null,
-      categoryName: r.categoryId ? (categoryNameMap.get(r.categoryId) || r.categoryId) : null,
+      categoryName: r.categoryId ? (categoryNameMap.get(r.categoryId) || r.categoryId) : UNCATEGORIZED_CATEGORY_NAME,
       packageName: r.packageName,
       seconds: r.seconds,
       minutes: Number((r.seconds / 60).toFixed(2)),

@@ -4,32 +4,109 @@ import kotlin.math.max
 
 object LimitEngine {
 
-    private val ALWAYS_EXEMPT_PREFIXES = listOf(
-        "it.mereu.tempofamiglia",
+    private val KNOWN_LAUNCHER_PREFIXES = listOf(
+        "com.android.launcher",
+        "com.android.launcher2",
+        "com.android.launcher3",
+        "com.google.android.apps.nexuslauncher",
+        "com.sec.android.app.launcher",
+        "com.miui.home",
+        "com.mi.android.globallauncher",
+        "com.huawei.android.launcher",
+        "com.hihonor.android.launcher",
+        "com.oppo.launcher",
+        "com.coloros.launcher",
+        "com.oneplus.launcher",
+        "net.oneplus.launcher",
+        "com.motorola.launcher3",
+        "com.nothing.launcher",
+        "com.sonyericsson.home",
+        "com.asus.launcher",
+        "com.lge.launcher2",
+        "com.lge.launcher3",
+        "com.vivo.launcher",
+        "com.bbk.launcher2",
+        "com.realme.launcher",
+        "com.transsion.XOSLauncher",
+        "com.transsion.hilauncher",
+        "org.lineageos.trebuchet",
+        "com.teslacoilsw.launcher",
+        "ch.deletescape.lawnchair",
+        "app.lawnchair",
+        "com.microsoft.launcher",
+        "com.actionlauncher.playstore",
+        "ginlemon.flowerfree",
+        "com.niagara.launcher",
+        "bitpit.launcher"
+    )
+
+    private val NON_INTERACTIVE_SYSTEM_UI_PREFIXES = listOf(
+        "android",
         "com.android.systemui",
-        "com.android.settings",
-        "com.samsung.android.settings",
         "com.google.android.packageinstaller",
         "com.android.packageinstaller",
         "com.android.permissioncontroller",
         "com.google.android.permissioncontroller",
+        "com.android.inputmethod",
+        "com.google.android.inputmethod",
+        "com.samsung.android.honeyboard",
+        "com.touchtype.swiftkey",
+        "com.android.keyguard",
+        "com.android.wallpaper"
+    )
+
+    private val SAFETY_NEVER_BLOCK_PREFIXES = listOf(
+        "com.android.settings",
+        "com.samsung.android.settings",
         "com.android.incallui",
         "com.android.dialer",
         "com.samsung.android.dialer",
         "com.google.android.dialer",
         "com.android.emergency",
-        "com.google.android.apps.kids",
-        "com.android.launcher",
-        "com.google.android.apps.nexuslauncher",
-        "com.sec.android.app.launcher",
-        "com.google.android.inputmethod",
-        "com.samsung.android.honeyboard"
+        "com.google.android.apps.kids"
     )
 
-    fun isExemptPackage(packageName: String, selfPackageName: String = "it.mereu.tempofamiglia"): Boolean {
+    private fun matchesPrefix(packageName: String, prefixes: List<String>): Boolean =
+        prefixes.any { packageName == it || packageName.startsWith("$it.") }
+
+    fun isLauncherPackage(packageName: String, launcherPackages: Set<String> = emptySet()): Boolean {
+        if (packageName.isBlank()) return false
+        if (packageName in launcherPackages) return true
+        return matchesPrefix(packageName, KNOWN_LAUNCHER_PREFIXES)
+    }
+
+    fun isNonInteractiveSystemUi(packageName: String): Boolean {
+        if (packageName.isBlank()) return false
+        return matchesPrefix(packageName, NON_INTERACTIVE_SYSTEM_UI_PREFIXES)
+    }
+
+    /**
+     * Determina se un'app in primo piano deve essere conteggiata nel tempo totale e dispositivo.
+     * Include TUTTE le app (categorizzate, senza categoria, nuove e sempre libere), tranne:
+     * Tempo Famiglia stessa, home/launcher e system UI non interattiva.
+     */
+    fun isUsageTrackedPackage(
+        packageName: String,
+        selfPackageName: String = "it.mereu.tempofamiglia",
+        launcherPackages: Set<String> = emptySet()
+    ): Boolean {
+        if (packageName.isBlank()) return false
+        if (packageName == selfPackageName) return false
+        if (isLauncherPackage(packageName, launcherPackages)) return false
+        if (isNonInteractiveSystemUi(packageName)) return false
+        return true
+    }
+
+    fun isExemptPackage(
+        packageName: String,
+        selfPackageName: String = "it.mereu.tempofamiglia",
+        launcherPackages: Set<String> = emptySet()
+    ): Boolean {
         if (packageName.isBlank()) return true
         if (packageName == selfPackageName) return true
-        return ALWAYS_EXEMPT_PREFIXES.any { packageName == it || packageName.startsWith("$it.") }
+        if (isLauncherPackage(packageName, launcherPackages)) return true
+        if (isNonInteractiveSystemUi(packageName)) return true
+        return matchesPrefix(packageName, SAFETY_NEVER_BLOCK_PREFIXES)
     }
 
     /**
@@ -42,11 +119,12 @@ object LimitEngine {
     fun resolveCategoryStatus(
         config: FamilyConfig,
         packageName: String,
-        selfPackageName: String = "it.mereu.tempofamiglia"
+        selfPackageName: String = "it.mereu.tempofamiglia",
+        launcherPackages: Set<String> = emptySet()
     ): ResolvedCategory {
         val explicit = config.categories.firstOrNull { it.packages.contains(packageName) }
         if (explicit != null) return ResolvedCategory(explicit, CategoryAssignmentSource.EXPLICIT)
-        if (isExemptPackage(packageName, selfPackageName)) return ResolvedCategory(null, CategoryAssignmentSource.NONE)
+        if (isExemptPackage(packageName, selfPackageName, launcherPackages)) return ResolvedCategory(null, CategoryAssignmentSource.NONE)
         if (config.exemptPackages.contains(packageName)) return ResolvedCategory(null, CategoryAssignmentSource.EXEMPT)
         val defId = config.defaultCategoryId
         if (!defId.isNullOrBlank()) {
@@ -65,9 +143,10 @@ object LimitEngine {
     fun findCategoryForPackage(
         config: FamilyConfig,
         packageName: String,
-        selfPackageName: String = "it.mereu.tempofamiglia"
+        selfPackageName: String = "it.mereu.tempofamiglia",
+        launcherPackages: Set<String> = emptySet()
     ): CategoryRule? {
-        val resolved = resolveCategoryStatus(config, packageName, selfPackageName)
+        val resolved = resolveCategoryStatus(config, packageName, selfPackageName, launcherPackages)
         return when (resolved.source) {
             CategoryAssignmentSource.EXPLICIT, CategoryAssignmentSource.DEFAULT -> resolved.category
             CategoryAssignmentSource.DEFAULT_DISABLED,
@@ -96,12 +175,13 @@ object LimitEngine {
     fun isPackageExemptFromGlobalLimit(
         config: FamilyConfig,
         packageName: String,
-        selfPackageName: String = "it.mereu.tempofamiglia"
+        selfPackageName: String = "it.mereu.tempofamiglia",
+        launcherPackages: Set<String> = emptySet()
     ): Boolean {
-        if (isExemptPackage(packageName, selfPackageName)) return true
+        if (isExemptPackage(packageName, selfPackageName, launcherPackages)) return true
         if (config.exemptPackages.contains(packageName)) return true
         if (config.globalExemptPackages.contains(packageName)) return true
-        val cat = findCategoryForPackage(config, packageName, selfPackageName)
+        val cat = findCategoryForPackage(config, packageName, selfPackageName, launcherPackages)
         return cat != null && config.globalExemptCategoryIds.contains(cat.id)
     }
 
@@ -109,25 +189,27 @@ object LimitEngine {
         config: FamilyConfig,
         deviceId: String,
         packageName: String,
-        selfPackageName: String = "it.mereu.tempofamiglia"
+        selfPackageName: String = "it.mereu.tempofamiglia",
+        launcherPackages: Set<String> = emptySet()
     ): Boolean {
-        if (isExemptPackage(packageName, selfPackageName)) return true
+        if (isExemptPackage(packageName, selfPackageName, launcherPackages)) return true
         if (config.exemptPackages.contains(packageName)) return true
         val exemptions = effectiveDeviceExemptions(config, deviceId)
         if (exemptions.packages.contains(packageName)) return true
-        val cat = findCategoryForPackage(config, packageName, selfPackageName)
+        val cat = findCategoryForPackage(config, packageName, selfPackageName, launcherPackages)
         return cat != null && exemptions.categoryIds.contains(cat.id)
     }
 
     fun isPackageExemptFromDowntime(
         config: FamilyConfig,
         packageName: String,
-        selfPackageName: String = "it.mereu.tempofamiglia"
+        selfPackageName: String = "it.mereu.tempofamiglia",
+        launcherPackages: Set<String> = emptySet()
     ): Boolean {
-        if (isExemptPackage(packageName, selfPackageName)) return true
+        if (isExemptPackage(packageName, selfPackageName, launcherPackages)) return true
         if (config.exemptPackages.contains(packageName)) return true
         if (config.downtime.exemptPackages.contains(packageName)) return true
-        val cat = findCategoryForPackage(config, packageName, selfPackageName)
+        val cat = findCategoryForPackage(config, packageName, selfPackageName, launcherPackages)
         return cat != null && config.downtime.exemptCategoryIds.contains(cat.id)
     }
 
@@ -302,7 +384,9 @@ object LimitEngine {
         dayOfWeek: Int,
         remoteTotals: RemoteTotals?,
         unsyncedLocalDeltas: List<UsageDelta>,
-        localDeviceId: String = "local"
+        localDeviceId: String = "local",
+        selfPackageName: String = "it.mereu.tempofamiglia",
+        launcherPackages: Set<String> = emptySet()
     ): DailySummary {
         val pkgToCategory = mutableMapOf<String, CategoryRule>()
         for (cat in config.categories) {
@@ -328,7 +412,7 @@ object LimitEngine {
                     val pkgMap = remoteTotals.byDevicePackageSeconds[devId].orEmpty()
                     var sum = 0
                     for ((pkg, secs) in pkgMap) {
-                        if (secs > 0 && !isPackageExemptFromDeviceLimit(config, devId, pkg)) {
+                        if (secs > 0 && !isPackageExemptFromDeviceLimit(config, devId, pkg, selfPackageName, launcherPackages)) {
                             sum += secs
                         }
                     }
@@ -359,26 +443,27 @@ object LimitEngine {
             if (delta.synced || delta.dayKey != dayKey || delta.seconds <= 0) continue
             packageSeconds[delta.packageName] = (packageSeconds[delta.packageName] ?: 0) + delta.seconds
             deviceSeconds[localDeviceId] = (deviceSeconds[localDeviceId] ?: 0) + delta.seconds
-            if (!isPackageExemptFromDeviceLimit(config, localDeviceId, delta.packageName)) {
+            if (!isPackageExemptFromDeviceLimit(config, localDeviceId, delta.packageName, selfPackageName, launcherPackages)) {
                 deviceCountedSeconds[localDeviceId] = (deviceCountedSeconds[localDeviceId] ?: 0) + delta.seconds
             }
         }
 
         val totalSeconds = packageSeconds.values.sum()
         var globalCountedSeconds = 0
-        for ((pkg, secs) in packageSeconds) {
-            if (secs > 0 && !isPackageExemptFromGlobalLimit(config, pkg)) {
-                globalCountedSeconds += secs
-            }
-        }
+        var uncategorizedSeconds = 0
         val categorySeconds = mutableMapOf<String, Int>()
         for (cat in config.categories) {
             categorySeconds[cat.id] = 0
         }
         for ((pkg, secs) in packageSeconds) {
-            val cat = findCategoryForPackage(config, pkg)
+            if (secs > 0 && !isPackageExemptFromGlobalLimit(config, pkg, selfPackageName, launcherPackages)) {
+                globalCountedSeconds += secs
+            }
+            val cat = findCategoryForPackage(config, pkg, selfPackageName, launcherPackages)
             if (cat != null) {
                 categorySeconds[cat.id] = (categorySeconds[cat.id] ?: 0) + secs
+            } else if (secs > 0) {
+                uncategorizedSeconds += secs
             }
         }
 
@@ -433,13 +518,15 @@ object LimitEngine {
         for (pkg in allPackages) {
             val used = packageSeconds[pkg] ?: 0
             val overrideLimitSec = LimitSliderPolicy.normalizeStoredLimit(config.appOverrides[pkg])?.times(60)
-            val cat = findCategoryForPackage(config, pkg)
+            val cat = findCategoryForPackage(config, pkg, selfPackageName, launcherPackages)
             val catBlocked = cat != null && blockedCategories.contains(cat.id)
             val appBlocked = overrideLimitSec != null && used >= overrideLimitSec
-            val managed = cat != null || overrideLimitSec != null
-            val exemptFromGlobal = isPackageExemptFromGlobalLimit(config, pkg)
-            val exemptFromDevice = isPackageExemptFromDeviceLimit(config, localDeviceId, pkg)
-            val blocked = appBlocked || catBlocked || (managed && ((globalBlocked && !exemptFromGlobal) || (currentDeviceBlocked && !exemptFromDevice)))
+            val systemExempt = isExemptPackage(pkg, selfPackageName, launcherPackages)
+            val exemptFromGlobal = isPackageExemptFromGlobalLimit(config, pkg, selfPackageName, launcherPackages)
+            val exemptFromDevice = isPackageExemptFromDeviceLimit(config, localDeviceId, pkg, selfPackageName, launcherPackages)
+            val blocked = !systemExempt && (
+                appBlocked || catBlocked || (globalBlocked && !exemptFromGlobal) || (currentDeviceBlocked && !exemptFromDevice)
+                )
             if (blocked) blockedPackages.add(pkg)
             byPackage[pkg] = PackageTotal(
                 packageName = pkg,
@@ -470,7 +557,8 @@ object LimitEngine {
             blockedPackages = blockedPackages,
             globalCountedSeconds = globalCountedSeconds,
             currentDeviceCountedSeconds = currentDeviceCountedSec,
-            byDeviceCountedSeconds = deviceCountedSeconds
+            byDeviceCountedSeconds = deviceCountedSeconds,
+            uncategorizedSeconds = uncategorizedSeconds
         )
     }
 
@@ -480,17 +568,17 @@ object LimitEngine {
         summary: DailySummary,
         dayOfWeek: Int,
         minuteOfDay: Int,
-        selfPackageName: String = "it.mereu.tempofamiglia"
+        selfPackageName: String = "it.mereu.tempofamiglia",
+        launcherPackages: Set<String> = emptySet()
     ): BlockDecision {
-        if (isExemptPackage(packageName, selfPackageName)) {
+        if (isExemptPackage(packageName, selfPackageName, launcherPackages)) {
             return BlockDecision(blocked = false, packageName = packageName)
         }
-        val category = findCategoryForPackage(config, packageName)
-        val hasOverride = config.appOverrides.containsKey(packageName)
+        val category = findCategoryForPackage(config, packageName, selfPackageName, launcherPackages)
 
         // Downtime blocks non-exempt apps (if downtime is enabled)
         if (isInDowntime(config.downtime, dayOfWeek, minuteOfDay)) {
-            if (!isPackageExemptFromDowntime(config, packageName, selfPackageName)) {
+            if (!isPackageExemptFromDowntime(config, packageName, selfPackageName, launcherPackages)) {
                 return BlockDecision(
                     blocked = true,
                     reason = BlockReason.DOWNTIME,
@@ -505,13 +593,8 @@ object LimitEngine {
             }
         }
 
-        // Only managed apps (in a category or with an app override) are subject to time limits
-        if (category == null && !hasOverride) {
-            return BlockDecision(blocked = false, packageName = packageName)
-        }
-
-        val exemptFromGlobal = isPackageExemptFromGlobalLimit(config, packageName, selfPackageName)
-        val exemptFromDevice = isPackageExemptFromDeviceLimit(config, summary.currentDeviceId, packageName, selfPackageName)
+        val exemptFromGlobal = isPackageExemptFromGlobalLimit(config, packageName, selfPackageName, launcherPackages)
+        val exemptFromDevice = isPackageExemptFromDeviceLimit(config, summary.currentDeviceId, packageName, selfPackageName, launcherPackages)
         val warningThresholdSec = max(1, config.warningThresholdMinutes) * 60
 
         // 1. Global daily limit (sum across all devices)

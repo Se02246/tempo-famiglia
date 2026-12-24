@@ -1354,3 +1354,164 @@ test('DELETE /api/stats/history deletes selected range or all history and blocks
     await ctx.close();
   }
 });
+
+test('round 27: uncategorized deltas count in total/device, block when limits reached, appear as Senza categoria in stats/export without duplicates', async () => {
+  const ctx = await startServer();
+  try {
+    const devA = await createFamily(ctx, { deviceId: 'dev-a', deviceName: 'Tablet A' });
+    const tok = devA.json.deviceToken;
+    const today = getRomeDayKey();
+
+    // Configure global limit 60m, always-free app, global-exempt app
+    const cfg = structuredClone(devA.json.config);
+    cfg.globalDailyLimitMinutes = 60;
+    cfg.defaultCategoryId = 'giochi';
+    cfg.exemptPackages = ['com.example.alwaysfree'];
+    cfg.globalExemptPackages = ['com.example.gexempt'];
+    cfg.updatedAtMs = Date.now() + 1000;
+    await req(ctx.baseUrl, 'PUT', '/api/config', {
+      token: tok,
+      body: { config: cfg, updatedAtMs: cfg.updatedAtMs, updatedByDeviceId: 'dev-a' },
+    });
+
+    // Push explicit categoryId: null (must stay uncategorized even though defaultCategoryId='giochi')
+    // Push duplicate eventId -> must not double count
+    // Push same app later with categoryId: 'utility' -> sums cleanly
+    const push1 = await req(ctx.baseUrl, 'POST', '/api/usage/deltas', {
+      token: tok,
+      body: {
+        deltas: [
+          { eventId: 'r27-1', dayKey: today, packageName: 'com.example.uncat', categoryId: null, seconds: 2400 },
+          { eventId: 'r27-1', dayKey: today, packageName: 'com.example.uncat', categoryId: null, seconds: 2400 },
+          { eventId: 'r27-2', dayKey: today, packageName: 'com.example.alwaysfree', categoryId: null, seconds: 1200 },
+          { eventId: 'r27-3', dayKey: today, packageName: 'com.example.gexempt', categoryId: null, seconds: 600 },
+          { eventId: 'r27-4', dayKey: today, packageName: 'com.example.uncat', categoryId: 'utility', seconds: 1200 },
+        ],
+      },
+    });
+    assert.equal(push1.status, 200);
+    assert.equal(push1.json.accepted, 4);
+    assert.equal(push1.json.duplicates, 1);
+
+    // Move com.example.uncat to exempt? No, make sure totals count totalSeconds independently
+    const todayRes = await req(ctx.baseUrl, 'GET', '/api/usage/today', { token: tok });
+    const t = todayRes.json.totals;
+    assert.equal(t.totalSeconds, 5400);
+    assert.equal(t.byDevice['dev-a'].usedSeconds, 5400);
+    // alwaysfree (1200) and gexempt (600) are exempt from global -> counted = 3600 (60m) -> globalBlocked = true
+    assert.equal(t.globalCountedSeconds, 3600);
+    assert.equal(t.globalBlocked, true);
+    assert.equal(t.byPackage['com.example.alwaysfree'].blocked, false);
+    assert.equal(t.byPackage['com.example.gexempt'].blocked, false);
+    assert.ok(!t.byCategory.__uncategorized__);
+
+    // Push an uncategorized app with NO defaultCategoryId and verify blocked: true when globalBlocked
+    const cfgNoDef = structuredClone(todayRes.json.totals ? cfg : devA.json.config);
+    cfgNoDef.defaultCategoryId = null;
+    cfgNoDef.updatedAtMs = Date.now() + 2000;
+    await req(ctx.baseUrl, 'PUT', '/api/config', {
+      token: tok,
+      body: { config: cfgNoDef, updatedAtMs: cfgNoDef.updatedAtMs, updatedByDeviceId: 'dev-a' },
+    });
+    await req(ctx.baseUrl, 'POST', '/api/usage/deltas', {
+      token: tok,
+      body: {
+        deltas: [
+          { eventId: 'r27-5', dayKey: today, packageName: 'com.example.brandnew', seconds: 300 },
+        ],
+      },
+    });
+    const todayAfter = await req(ctx.baseUrl, 'GET', '/api/usage/today', { token: tok });
+    const t2 = todayAfter.json.totals;
+    assert.equal(t2.totalSeconds, 5700);
+    assert.equal(t2.byPackage['com.example.brandnew'].categoryId, null);
+    assert.equal(t2.byPackage['com.example.brandnew'].blocked, true);
+    assert.ok(t2.blockedPackages.includes('com.example.brandnew'));
+    assert.ok(t2.uncategorizedSeconds >= 300);
+    assert.ok(todayAfter.json.history7Days[todayAfter.json.history7Days.length - 1].byCategorySeconds.__uncategorized__ >= 300);
+
+    // Stats and exports show Senza categoria
+    const stats = await req(ctx.baseUrl, 'GET', '/api/stats?days=7', { token: tok });
+    assert.equal(stats.status, 200);
+    assert.equal(stats.json.byCategory.__uncategorized__.name, 'Senza categoria');
+    assert.equal(stats.json.byCategory.__uncategorized__.totalSeconds, 4500);
+    assert.equal(stats.json.byCategory.utility.totalSeconds, 1200);
+    assert.equal(stats.json.totalSeconds, 5700);
+
+    const csvRes = await fetch(`${ctx.baseUrl}/api/stats/export?format=csv&days=7`, {
+      headers: { Authorization: `Bearer ${tok}` },
+    });
+    const csvText = await csvRes.text();
+    assert.ok(csvText.includes(',,Senza categoria,com.example.brandnew,300,5.00'));
+
+    const jsonExp = await req(ctx.baseUrl, 'GET', '/api/stats/export?format=json&days=7', { token: tok });
+    const rec = jsonExp.json.records.find((r) => r.packageName === 'com.example.brandnew');
+    assert.equal(rec.categoryId, null);
+    assert.equal(rec.categoryName, 'Senza categoria');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('round 27: idempotent migration reconciles partial schemaVersion 3 mismatches without double counting', async () => {
+  const dataDir = makeTempDir();
+  const tok = 'mig-r27-token';
+  const state = {
+    schemaVersion: 3,
+    families: {
+      fam_r27: {
+        familyId: 'fam_r27',
+        createdAtMs: 1_700_000_000_000,
+        config: {
+          childName: 'Mia',
+          categories: [{ id: 'giochi', name: 'Giochi', enabled: true, dailyLimitMinutes: null, packages: ['com.roblox.client'] }],
+          exemptPackages: [],
+          appOverrides: {},
+          downtime: { enabled: false, startMinutes: 1260, endMinutes: 450, daysOfWeek: [1, 2, 3, 4, 5, 6, 7], exemptCategoryIds: [], exemptPackages: [] },
+          dailyAdjustments: {},
+          updatedAtMs: 1_700_000_000_000,
+          updatedByDeviceId: 'd1',
+        },
+        configVersion: 1,
+        updatedAtMs: 1_700_000_000_000,
+        updatedByDeviceId: 'd1',
+        devices: { d1: { deviceId: 'd1', deviceName: 'Phone', tokenHash: hashToken(tok), createdAtMs: 1, lastSeenAtMs: 1 } },
+        pairingCodes: {},
+        seenEventIds: {},
+        usageByDay: {
+          '2026-12-20': {
+            resetVersion: 0,
+            byDevicePackage: {
+              d1: {
+                'com.example.partial': 1000,
+              },
+            },
+            byDevicePackageCategory: {
+              d1: {
+                'com.example.partial': { __none__: 600 },
+                'com.example.onlycat': { __none__: 400 },
+              },
+            },
+          },
+        },
+      },
+    },
+    authCodes: {},
+  };
+  fs.writeFileSync(path.join(dataDir, 'state.json'), JSON.stringify(state, null, 2));
+
+  const ctx = await startServer({ dataDir });
+  try {
+    const b = ctx.store.state.families.fam_r27.usageByDay['2026-12-20'];
+    assert.deepEqual(b.byDevicePackageCategory.d1['com.example.partial'], { __none__: 1000 });
+    assert.equal(b.byDevicePackage.d1['com.example.onlycat'], 400);
+
+    // Reloading again is strictly idempotent
+    const stats = await req(ctx.baseUrl, 'GET', '/api/stats?from=2026-12-20&to=2026-12-20', { token: tok });
+    assert.equal(stats.json.totalSeconds, 1400);
+    assert.equal(stats.json.byCategory.__uncategorized__.totalSeconds, 1400);
+  } finally {
+    await ctx.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

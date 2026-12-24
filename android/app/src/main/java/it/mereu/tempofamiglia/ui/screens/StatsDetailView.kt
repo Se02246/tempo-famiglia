@@ -70,6 +70,7 @@ import it.mereu.tempofamiglia.R
 import it.mereu.tempofamiglia.data.AppRepository
 import it.mereu.tempofamiglia.data.LocalStore
 import it.mereu.tempofamiglia.data.StoreSnapshot
+import it.mereu.tempofamiglia.domain.CategoryAssignmentSource
 import it.mereu.tempofamiglia.domain.DailySummary
 import it.mereu.tempofamiglia.domain.LimitEngine
 import it.mereu.tempofamiglia.domain.StatsEngine
@@ -133,13 +134,19 @@ fun StatsDetailView(
     }
 
     val primaryColor = MaterialTheme.colorScheme.primary
-    val categoryColors = remember(snapshot.config.categories, primaryColor) {
-        snapshot.config.categories.associate { it.id to parseHexColor(it.colorHex, primaryColor) }
+    val uncategorizedLabel = stringResource(R.string.stats_uncategorized)
+    val uncategorizedColor = Color(0xFF607D8B)
+    val categoryColors = remember(snapshot.config.categories, primaryColor, uncategorizedColor) {
+        buildMap {
+            snapshot.config.categories.forEach { put(it.id, parseHexColor(it.colorHex, primaryColor)) }
+            put(StatsEngine.UNCATEGORIZED_CATEGORY_ID, uncategorizedColor)
+        }
     }
-    val categoryNames = remember(snapshot.config.categories, report.byCategory) {
+    val categoryNames = remember(snapshot.config.categories, report.byCategory, uncategorizedLabel) {
         buildMap {
             report.byCategory.forEach { (id, c) -> put(id, c.name) }
             snapshot.config.categories.forEach { put(it.id, it.name) }
+            put(StatsEngine.UNCATEGORIZED_CATEGORY_ID, uncategorizedLabel)
         }
     }
     val deviceNames = remember(snapshot.devices, report.byDevice, snapshot.deviceId, snapshot.deviceName) {
@@ -158,10 +165,14 @@ fun StatsDetailView(
     }
 
     val topBarTitle = when (destination) {
-        is StatsDestination.Category -> summary.byCategory[destination.categoryId]?.name
-            ?: snapshot.config.categories.firstOrNull { it.id == destination.categoryId }?.name
-            ?: report.byCategory[destination.categoryId]?.name
-            ?: stringResource(R.string.common_category)
+        is StatsDestination.Category -> if (destination.categoryId == StatsEngine.UNCATEGORIZED_CATEGORY_ID) {
+            uncategorizedLabel
+        } else {
+            summary.byCategory[destination.categoryId]?.name
+                ?: snapshot.config.categories.firstOrNull { it.id == destination.categoryId }?.name
+                ?: report.byCategory[destination.categoryId]?.name
+                ?: stringResource(R.string.common_category)
+        }
         is StatsDestination.Device -> report.byDevice[destination.deviceId]?.deviceName
             ?: snapshot.devices.firstOrNull { it.deviceId == destination.deviceId }?.deviceName
             ?: if (destination.deviceId == snapshot.deviceId) snapshot.deviceName else stringResource(R.string.common_device)
@@ -242,37 +253,47 @@ fun StatsDetailView(
 
             when (destination) {
                 is StatsDestination.Category -> {
-                    val catTotal = summary.byCategory[destination.categoryId]
-                    val catRule = snapshot.config.categories.firstOrNull { it.id == destination.categoryId }
+                    val isUncategorized = destination.categoryId == StatsEngine.UNCATEGORIZED_CATEGORY_ID
+                    val catTotal = if (isUncategorized) null else summary.byCategory[destination.categoryId]
+                    val catRule = if (isUncategorized) null else snapshot.config.categories.firstOrNull { it.id == destination.categoryId }
                     val catStats = report.byCategory[destination.categoryId]
-                    val title = catTotal?.name ?: catRule?.name ?: catStats?.name ?: destination.categoryId
-                    val catColor = parseHexColor(catRule?.colorHex, primaryColor)
+                    val title = if (isUncategorized) {
+                        uncategorizedLabel
+                    } else {
+                        catTotal?.name ?: catRule?.name ?: catStats?.name ?: destination.categoryId
+                    }
+                    val catColor = if (isUncategorized) uncategorizedColor else parseHexColor(catRule?.colorHex, primaryColor)
+                    val todayUsedSecs = if (isUncategorized) summary.uncategorizedSeconds else (catTotal?.usedSeconds ?: 0)
 
                     ElevatedHeroCard {
-                        val todayText = if (catTotal?.limitSeconds != null) {
+                        val todayText = if (!isUncategorized && catTotal?.limitSeconds != null) {
                             if (catTotal.limitSeconds <= 0) {
-                                "${stringResource(R.string.stats_today_no_limit, LimitEngine.formatDuration(catTotal.usedSeconds))} · ${stringResource(R.string.controls_blocked_badge)}"
+                                "${stringResource(R.string.stats_today_no_limit, LimitEngine.formatDuration(todayUsedSecs))} · ${stringResource(R.string.controls_blocked_badge)}"
                             } else {
                                 stringResource(
                                     R.string.stats_today_with_limit,
-                                    LimitEngine.formatDuration(catTotal.usedSeconds),
+                                    LimitEngine.formatDuration(todayUsedSecs),
                                     LimitEngine.formatDuration(catTotal.limitSeconds)
                                 )
                             }
                         } else {
                             stringResource(
                                 R.string.stats_today_no_limit,
-                                LimitEngine.formatDuration(catTotal?.usedSeconds ?: 0)
+                                LimitEngine.formatDuration(todayUsedSecs)
                             )
                         }
                         DetailPageHeader(
                             breadcrumb = stringResource(R.string.breadcrumb_categories, title),
                             title = title,
-                            subtitle = stringResource(R.string.detail_subtitle_stats_category, title),
+                            subtitle = if (isUncategorized) {
+                                stringResource(R.string.detail_subtitle_stats_uncategorized)
+                            } else {
+                                stringResource(R.string.detail_subtitle_stats_category, title)
+                            },
                             icon = {
                                 CategoryIconBadge(
-                                    iconKey = catRule?.icon ?: "other",
-                                    colorHex = catRule?.colorHex ?: "#1A73E8",
+                                    iconKey = if (isUncategorized) "other" else (catRule?.icon ?: "other"),
+                                    colorHex = if (isUncategorized) "#607D8B" else (catRule?.colorHex ?: "#1A73E8"),
                                     size = 56.dp
                                 )
                             },
@@ -394,7 +415,13 @@ fun StatsDetailView(
                         }
                     }
 
-                    val pkgs = ((catStats?.byPackage?.keys ?: emptySet()) + (catRule?.packages ?: emptyList())).distinct()
+                    val pkgs = if (isUncategorized) {
+                        ((catStats?.byPackage?.keys ?: emptySet()) +
+                            summary.byPackage.values.filter { it.categoryId == null && it.usedSeconds > 0 }.map { it.packageName })
+                            .distinct()
+                    } else {
+                        ((catStats?.byPackage?.keys ?: emptySet()) + (catRule?.packages ?: emptyList())).distinct()
+                    }
                     SectionHeader(title = stringResource(R.string.stats_apps_in_category, title))
                     SurfaceCard {
                         if (pkgs.isEmpty()) {
@@ -520,8 +547,9 @@ fun StatsDetailView(
                                     if (report.records.isNotEmpty()) {
                                         val map = mutableMapOf<String, Int>()
                                         report.records.forEach { r ->
-                                            if (r.dayKey == d.dayKey && r.deviceId == destination.deviceId && r.categoryId != null) {
-                                                map[r.categoryId] = (map[r.categoryId] ?: 0) + r.seconds
+                                            if (r.dayKey == d.dayKey && r.deviceId == destination.deviceId) {
+                                                val effCat = r.categoryId ?: StatsEngine.UNCATEGORIZED_CATEGORY_ID
+                                                map[effCat] = (map[effCat] ?: 0) + r.seconds
                                             }
                                         }
                                         map
@@ -575,8 +603,9 @@ fun StatsDetailView(
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 catEntries.forEach { (catId, secs) ->
-                                    val cRule = snapshot.config.categories.firstOrNull { it.id == catId }
-                                    val col = parseHexColor(cRule?.colorHex, primaryColor)
+                                    val isUncat = catId == StatsEngine.UNCATEGORIZED_CATEGORY_ID
+                                    val cRule = if (isUncat) null else snapshot.config.categories.firstOrNull { it.id == catId }
+                                    val col = if (isUncat) uncategorizedColor else parseHexColor(cRule?.colorHex, primaryColor)
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -715,8 +744,12 @@ fun StatsDetailView(
                             SurfaceCard {
                                 val cats = dayEntry.byCategory.entries.sortedByDescending { it.value }
                                 cats.forEachIndexed { idx, (catId, secs) ->
-                                    val cName = snapshot.config.categories.firstOrNull { it.id == catId }?.name
-                                        ?: fullReport.byCategory[catId]?.name ?: catId
+                                    val cName = if (catId == StatsEngine.UNCATEGORIZED_CATEGORY_ID) {
+                                        uncategorizedLabel
+                                    } else {
+                                        snapshot.config.categories.firstOrNull { it.id == catId }?.name
+                                            ?: fullReport.byCategory[catId]?.name ?: catId
+                                    }
                                     ListItem(
                                         modifier = Modifier.clickable { onNavigate(StatsDestination.Category(catId)) },
                                         headlineContent = { Text(cName) },
@@ -855,6 +888,16 @@ fun StatsDetailView(
                             text = stringResource(R.string.stats_app_category_badge, resolved.category.name),
                             textColor = catAccent,
                             backgroundColor = harmonizedCategoryContainer(catAccent, TempoTheme.extended.isDark)
+                        )
+                    } else {
+                        val badgeText = stringResource(
+                            if (resolved.source == CategoryAssignmentSource.EXEMPT) R.string.stats_app_always_free_badge
+                            else R.string.stats_app_uncategorized_badge
+                        )
+                        StatusBadge(
+                            text = badgeText,
+                            textColor = uncategorizedColor,
+                            backgroundColor = harmonizedCategoryContainer(uncategorizedColor, TempoTheme.extended.isDark)
                         )
                     }
 
@@ -1031,13 +1074,21 @@ private fun FullHistoryContent(
     }
 
     val primaryColor = MaterialTheme.colorScheme.primary
-    val categoryColors = remember(snapshot.config.categories, primaryColor) {
-        snapshot.config.categories.associate { it.id to parseHexColor(it.colorHex, primaryColor) }
+    val uncategorizedLabel = stringResource(R.string.stats_uncategorized)
+    val uncategorizedColor = Color(0xFF607D8B)
+    val categoryColors = remember(snapshot.config.categories, primaryColor, uncategorizedColor) {
+        buildMap {
+            snapshot.config.categories.forEach { put(it.id, parseHexColor(it.colorHex, primaryColor)) }
+            put(StatsEngine.UNCATEGORIZED_CATEGORY_ID, uncategorizedColor)
+        }
     }
-    val categoryNames = remember(snapshot.config.categories, allReport.byCategory) {
+    val categoryNames = remember(snapshot.config.categories, allReport.byCategory, uncategorizedLabel) {
         buildMap {
             allReport.byCategory.forEach { (id, c) -> put(id, c.name) }
             snapshot.config.categories.forEach { put(it.id, it.name) }
+            if (allReport.byCategory.containsKey(StatsEngine.UNCATEGORIZED_CATEGORY_ID)) {
+                put(StatsEngine.UNCATEGORIZED_CATEGORY_ID, uncategorizedLabel)
+            }
         }
     }
     val deviceNames = remember(snapshot.devices, allReport.byDevice, snapshot.deviceId, snapshot.deviceName) {
@@ -1236,7 +1287,11 @@ private fun FullHistoryContent(
             }
 
             // Category filter
-            val availableCats = categoryNames.entries.sortedBy { it.value.lowercase() }
+            val availableCats = categoryNames.entries
+                .sortedWith(
+                    compareBy<Map.Entry<String, String>> { it.key == StatsEngine.UNCATEGORIZED_CATEGORY_ID }
+                        .thenBy { it.value.lowercase() }
+                )
             if (availableCats.isNotEmpty()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),

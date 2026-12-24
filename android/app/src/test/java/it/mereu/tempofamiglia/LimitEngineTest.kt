@@ -2998,4 +2998,219 @@ class LimitEngineTest {
             assertEquals(itPh, enPh)
         }
     }
+
+    @Test
+    fun uncategorizedAndNewAppsCountInTotalAndDeviceButNotCategories() {
+        val dynamicLaunchers = setOf("com.custom.oem.home")
+        assertTrue(LimitEngine.isUsageTrackedPackage("com.example.newapp", launcherPackages = dynamicLaunchers))
+        assertTrue(LimitEngine.isUsageTrackedPackage("com.example.uncat", launcherPackages = dynamicLaunchers))
+        assertTrue(LimitEngine.isUsageTrackedPackage("com.example.freeapp", launcherPackages = dynamicLaunchers))
+        assertTrue(LimitEngine.isUsageTrackedPackage("com.epicgames.fortnite", launcherPackages = dynamicLaunchers))
+
+        assertFalse(LimitEngine.isUsageTrackedPackage("com.custom.oem.home", launcherPackages = dynamicLaunchers))
+        assertFalse(LimitEngine.isUsageTrackedPackage("com.sec.android.app.launcher", launcherPackages = dynamicLaunchers))
+        assertFalse(LimitEngine.isUsageTrackedPackage("com.android.systemui", launcherPackages = dynamicLaunchers))
+        assertFalse(LimitEngine.isUsageTrackedPackage("android", launcherPackages = dynamicLaunchers))
+        assertFalse(LimitEngine.isUsageTrackedPackage("com.google.android.inputmethod.latin", launcherPackages = dynamicLaunchers))
+        assertFalse(LimitEngine.isUsageTrackedPackage("it.mereu.tempofamiglia", launcherPackages = dynamicLaunchers))
+
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
+        cfg = ConfigMutations.updateGlobalLimit(cfg, 60, 1100L, "tablet")
+        cfg = ConfigMutations.updateDeviceDefaultLimit(cfg, 60, emptyMap(), 1200L, "tablet")
+        val deltas = listOf(
+            UsageDelta("u1", day, "com.example.uncat", 25 * 60, 1300L, synced = false, categoryId = null),
+            UsageDelta("u2", day, "com.example.newapp", 15 * 60, 1400L, synced = false, categoryId = null)
+        )
+        val summary = LimitEngine.computeEffectiveTotals(
+            config = cfg,
+            dayKey = day,
+            dayOfWeek = wednesday,
+            remoteTotals = null,
+            unsyncedLocalDeltas = deltas,
+            localDeviceId = "tablet",
+            launcherPackages = dynamicLaunchers
+        )
+        assertEquals(40 * 60, summary.totalSeconds)
+        assertEquals(40 * 60, summary.globalCountedSeconds)
+        assertEquals(40 * 60, summary.currentDeviceUsedSeconds)
+        assertEquals(40 * 60, summary.currentDeviceCountedSeconds)
+        assertEquals(40 * 60, summary.uncategorizedSeconds)
+        assertEquals(25 * 60, summary.byPackage["com.example.uncat"]!!.usedSeconds)
+        assertEquals(15 * 60, summary.byPackage["com.example.newapp"]!!.usedSeconds)
+        assertEquals(0, summary.byCategory["giochi"]!!.usedSeconds)
+        assertEquals(0, summary.byCategory["film"]!!.usedSeconds)
+        assertFalse(summary.byCategory.containsKey(StatsEngine.UNCATEGORIZED_CATEGORY_ID))
+    }
+
+    @Test
+    fun globalAndDeviceLimitsBlockUncategorizedAppsWhileHomeSelfAndExemptStayFree() {
+        val dynamicLaunchers = setOf("com.custom.oem.home")
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
+        cfg = ConfigMutations.updateGlobalLimit(cfg, 60, 1100L, "tablet")
+        cfg = ConfigMutations.updateDeviceDefaultLimit(cfg, 45, emptyMap(), 1200L, "tablet")
+        cfg = ConfigMutations.setAppAssignment(cfg, "com.example.alwaysfree", AppAssignmentMode.Exempt, 1300L, "tablet")
+        cfg = ConfigMutations.updateGlobalExemptions(cfg, emptySet(), setOf("com.example.gexempt"), 1400L, "tablet")
+        cfg = ConfigMutations.updateDeviceDefaultExemptions(cfg, emptySet(), setOf("com.example.dexempt"), 1500L, "tablet")
+
+        // Device limit (45m) reached purely from uncategorized apps; always-free (30m) adds to displayed total/device/uncategorized only
+        val deltasDev = listOf(
+            UsageDelta("d1", day, "com.example.uncat1", 45 * 60, 1600L, synced = false),
+            UsageDelta("d2", day, "com.example.alwaysfree", 30 * 60, 1700L, synced = false)
+        )
+        val summaryDev = LimitEngine.computeEffectiveTotals(
+            config = cfg,
+            dayKey = day,
+            dayOfWeek = wednesday,
+            remoteTotals = null,
+            unsyncedLocalDeltas = deltasDev,
+            localDeviceId = "tablet",
+            launcherPackages = dynamicLaunchers
+        )
+        assertEquals(75 * 60, summaryDev.totalSeconds)
+        assertEquals(45 * 60, summaryDev.globalCountedSeconds)
+        assertEquals(75 * 60, summaryDev.currentDeviceUsedSeconds)
+        assertEquals(45 * 60, summaryDev.currentDeviceCountedSeconds)
+        assertEquals(75 * 60, summaryDev.uncategorizedSeconds)
+        assertFalse(summaryDev.globalBlocked)
+        assertTrue(summaryDev.currentDeviceBlocked)
+        assertTrue(summaryDev.byPackage["com.example.uncat1"]!!.blocked)
+        assertFalse(summaryDev.byPackage["com.example.alwaysfree"]!!.blocked)
+
+        val blockedDev = LimitEngine.evaluatePackage(
+            "com.example.uncat2",
+            cfg,
+            summaryDev,
+            wednesday,
+            15 * 60,
+            launcherPackages = dynamicLaunchers
+        )
+        assertTrue(blockedDev.blocked)
+        assertEquals(BlockReason.DEVICE_LIMIT, blockedDev.reason)
+
+        // Home/launcher, Tempo Famiglia, always-free and device-exempt apps remain allowed
+        assertFalse(LimitEngine.evaluatePackage("com.custom.oem.home", cfg, summaryDev, wednesday, 15 * 60, launcherPackages = dynamicLaunchers).blocked)
+        assertFalse(LimitEngine.evaluatePackage("com.sec.android.app.launcher", cfg, summaryDev, wednesday, 15 * 60, launcherPackages = dynamicLaunchers).blocked)
+        assertFalse(LimitEngine.evaluatePackage("it.mereu.tempofamiglia", cfg, summaryDev, wednesday, 15 * 60, launcherPackages = dynamicLaunchers).blocked)
+        assertFalse(LimitEngine.evaluatePackage("com.example.alwaysfree", cfg, summaryDev, wednesday, 15 * 60, launcherPackages = dynamicLaunchers).blocked)
+        assertFalse(LimitEngine.evaluatePackage("com.example.dexempt", cfg, summaryDev, wednesday, 15 * 60, launcherPackages = dynamicLaunchers).blocked)
+
+        // Global limit (60m) reached on higher device limit
+        val cfgGlobalOnly = ConfigMutations.updateDeviceDefaultLimit(cfg, 180, emptyMap(), 1800L, "tablet")
+        val deltasGlobal = listOf(
+            UsageDelta("g1", day, "com.example.uncat1", 60 * 60, 1900L, synced = false)
+        )
+        val summaryGlobal = LimitEngine.computeEffectiveTotals(
+            config = cfgGlobalOnly,
+            dayKey = day,
+            dayOfWeek = wednesday,
+            remoteTotals = null,
+            unsyncedLocalDeltas = deltasGlobal,
+            localDeviceId = "tablet",
+            launcherPackages = dynamicLaunchers
+        )
+        assertTrue(summaryGlobal.globalBlocked)
+        assertTrue(summaryGlobal.byPackage["com.example.uncat1"]!!.blocked)
+        val blockedGlobal = LimitEngine.evaluatePackage(
+            "com.example.brandnew",
+            cfgGlobalOnly,
+            summaryGlobal,
+            wednesday,
+            15 * 60,
+            launcherPackages = dynamicLaunchers
+        )
+        assertTrue(blockedGlobal.blocked)
+        assertEquals(BlockReason.GLOBAL_LIMIT, blockedGlobal.reason)
+        assertFalse(LimitEngine.evaluatePackage("com.example.gexempt", cfgGlobalOnly, summaryGlobal, wednesday, 15 * 60, launcherPackages = dynamicLaunchers).blocked)
+        assertFalse(LimitEngine.evaluatePackage("com.custom.oem.home", cfgGlobalOnly, summaryGlobal, wednesday, 15 * 60, launcherPackages = dynamicLaunchers).blocked)
+        assertFalse(LimitEngine.evaluatePackage("it.mereu.tempofamiglia", cfgGlobalOnly, summaryGlobal, wednesday, 15 * 60, launcherPackages = dynamicLaunchers).blocked)
+    }
+
+    @Test
+    fun statsEngineIncludesUncategorizedEntryAndExportsWithoutDuplicates() {
+        val cfg = SeedDefaults.defaultConfig(deviceId = "tab")
+        val records = listOf(
+            it.mereu.tempofamiglia.domain.DailyUsageRecord("2026-12-16", "tab", "com.example.olduncat", null, 300),
+            it.mereu.tempofamiglia.domain.DailyUsageRecord("2026-12-24", "tab", "com.example.mixed", null, 600),
+            it.mereu.tempofamiglia.domain.DailyUsageRecord("2026-12-24", "tab", "com.example.mixed", "utility", 400),
+            it.mereu.tempofamiglia.domain.DailyUsageRecord("2026-12-24", "tab", "com.roblox.client", "giochi", 500)
+        )
+        val reportAll = StatsEngine.buildLocalStatsReport(
+            records = records,
+            unsyncedDeltas = emptyList(),
+            config = cfg,
+            deviceId = "tab",
+            deviceName = "Tablet",
+            todayKey = "2026-12-24",
+            period = StatsPeriod.ALL
+        )
+        assertEquals(1800, reportAll.totalSeconds)
+        assertEquals(900, reportAll.byCategory[StatsEngine.UNCATEGORIZED_CATEGORY_ID]!!.totalSeconds)
+        assertEquals("Senza categoria", reportAll.byCategory[StatsEngine.UNCATEGORIZED_CATEGORY_ID]!!.name)
+        assertEquals(400, reportAll.byCategory["utility"]!!.totalSeconds)
+        assertEquals(500, reportAll.byCategory["giochi"]!!.totalSeconds)
+        assertEquals(1000, reportAll.byPackage["com.example.mixed"]!!.totalSeconds)
+
+        // Slice to 7 days: previousPeriod (2026-12-11..2026-12-17) includes uncategorized 300s
+        val s7 = StatsEngine.sliceReport(reportAll, StatsPeriod.DAYS_7)
+        assertEquals(1500, s7.totalSeconds)
+        assertEquals(600, s7.byCategory[StatsEngine.UNCATEGORIZED_CATEGORY_ID]!!.totalSeconds)
+        assertEquals(600, s7.daysList.last().byCategory[StatsEngine.UNCATEGORIZED_CATEGORY_ID])
+        assertEquals(600, s7.byDevice["tab"]!!.byCategory[StatsEngine.UNCATEGORIZED_CATEGORY_ID])
+        assertEquals(300, s7.previousPeriod!!.byCategory[StatsEngine.UNCATEGORIZED_CATEGORY_ID])
+
+        // Filter specifically by uncategorized
+        val filtered = StatsEngine.filterReport(reportAll, categoryId = StatsEngine.UNCATEGORIZED_CATEGORY_ID)
+        assertEquals(900, filtered.totalSeconds)
+        assertEquals(1, filtered.byCategory.size)
+        assertTrue(filtered.byCategory.containsKey(StatsEngine.UNCATEGORIZED_CATEGORY_ID))
+
+        // Export CSV & JSON keep categoryId empty/null while categoryName is "Senza categoria"
+        val csv = StatsEngine.exportToCsv(
+            s7,
+            categoryNameResolver = { id -> if (id == StatsEngine.UNCATEGORIZED_CATEGORY_ID) "Senza categoria" else id },
+            deviceNameResolver = { "Tablet" },
+            appNameResolver = { it }
+        )
+        assertTrue(csv.contains(",,Senza categoria,com.example.mixed,"))
+        val json = StatsEngine.exportToJson(
+            s7,
+            exportedAtMs = 999L,
+            categoryNameResolver = { id -> if (id == StatsEngine.UNCATEGORIZED_CATEGORY_ID) "Senza categoria" else id },
+            deviceNameResolver = { "Tablet" },
+            appNameResolver = { it }
+        )
+        assertTrue(json.contains("\"categoryId\": null"))
+        assertTrue(json.contains("\"categoryName\": \"Senza categoria\""))
+    }
+
+    @Test
+    fun round27UncategorizedStringsItEnConsistent() {
+        val resDir = listOf(File("android/app/src/main/res"), File("app/src/main/res")).firstOrNull { it.isDirectory }
+            ?: throw AssertionError("Cartella res non trovata")
+        fun parseStrings(file: File): Map<String, String> {
+            val content = file.readText(Charsets.UTF_8)
+            val re = Regex("""<string\s+name="([^"]+)"[^>]*>(.*?)</string>""", setOf(RegexOption.DOT_MATCHES_ALL))
+            return re.findAll(content).associate { it.groupValues[1] to it.groupValues[2] }
+        }
+        val itMap = parseStrings(File(resDir, "values/strings.xml"))
+        val enMap = parseStrings(File(resDir, "values-en/strings.xml"))
+        val requiredKeys = listOf(
+            "stats_uncategorized",
+            "today_uncategorized_desc",
+            "detail_subtitle_stats_uncategorized",
+            "stats_app_uncategorized_badge",
+            "stats_app_always_free_badge",
+            "controls_default_category_none_desc"
+        )
+        val placeholderRe = Regex("""%\d+\$[sd]""")
+        for (key in requiredKeys) {
+            val itVal = itMap[key]
+            val enVal = enMap[key]
+            assertTrue(!itVal.isNullOrBlank())
+            assertTrue(!enVal.isNullOrBlank())
+            val itPh = placeholderRe.findAll(itVal!!).map { it.value }.toSet()
+            val enPh = placeholderRe.findAll(enVal!!).map { it.value }.toSet()
+            assertEquals(itPh, enPh)
+        }
+    }
 }
