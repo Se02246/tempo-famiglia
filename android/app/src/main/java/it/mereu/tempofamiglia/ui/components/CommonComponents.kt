@@ -283,10 +283,18 @@ fun AppIconImage(bitmap: Bitmap?, label: String, size: Dp = 40.dp) {
 @Composable
 fun SurfaceCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    containerColor: Color = TempoTheme.extended.cardContainer,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    border: BorderStroke? = if (containerColor == TempoTheme.extended.cardContainer) {
+        BorderStroke(1.dp, TempoTheme.extended.cardBorder)
+    } else null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val elevation = if (containerColor == TempoTheme.extended.cardContainer && !TempoTheme.extended.isDark) {
+        1.dp
+    } else {
+        0.dp
+    }
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -294,7 +302,8 @@ fun SurfaceCard(
             containerColor = containerColor,
             contentColor = contentColor
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = border,
+        elevation = CardDefaults.cardElevation(defaultElevation = elevation),
         content = content
     )
 }
@@ -302,18 +311,22 @@ fun SurfaceCard(
 @Composable
 fun ElevatedHeroCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    containerColor: Color = TempoTheme.extended.cardContainer,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    ElevatedCard(
+    val border = if (containerColor == TempoTheme.extended.cardContainer) {
+        BorderStroke(1.dp, TempoTheme.extended.cardBorder)
+    } else null
+    Card(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.extraLarge,
-        colors = CardDefaults.elevatedCardColors(
+        colors = CardDefaults.cardColors(
             containerColor = containerColor,
             contentColor = contentColor
         ),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
+        border = border,
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
         content = content
     )
 }
@@ -321,8 +334,8 @@ fun ElevatedHeroCard(
 @Composable
 fun OutlinedSectionCard(
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surface,
-    borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
+    containerColor: Color = TempoTheme.extended.cardContainer,
+    borderColor: Color = TempoTheme.extended.cardBorder,
     content: @Composable ColumnScope.() -> Unit
 ) {
     OutlinedCard(
@@ -551,6 +564,7 @@ fun PinVerifyDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = TempoTheme.extended.dialogContainer,
         icon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
         title = { Text(title) },
         text = {
@@ -646,6 +660,7 @@ fun ForgotPinDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = TempoTheme.extended.dialogContainer,
         icon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
         title = { Text("Recupera PIN genitore") },
         text = {
@@ -771,6 +786,7 @@ fun ChangePinDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = TempoTheme.extended.dialogContainer,
         icon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
         title = { Text("Cambia PIN genitore") },
         text = {
@@ -867,6 +883,7 @@ fun ExtraTimeBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = TempoTheme.extended.sheetContainer,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
@@ -909,7 +926,10 @@ fun ExtraTimeBottomSheet(
                 }
             }
 
-            SurfaceCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+            SurfaceCard(
+                containerColor = TempoTheme.extended.cardNestedContainer,
+                border = BorderStroke(1.dp, TempoTheme.extended.cardBorder)
+            ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -985,6 +1005,7 @@ fun PermissionsChecklistDialog(
     val context = LocalContext.current
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = TempoTheme.extended.dialogContainer,
         icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
         title = { Text("Permessi e protezione") },
         text = {
@@ -1026,7 +1047,10 @@ fun PermissionsChecklistDialog(
                     onClick = { PermissionHelper.openBatteryOptimizationSettings(context) }
                 )
 
-                SurfaceCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                SurfaceCard(
+                containerColor = TempoTheme.extended.cardNestedContainer,
+                border = BorderStroke(1.dp, TempoTheme.extended.cardBorder)
+            ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)

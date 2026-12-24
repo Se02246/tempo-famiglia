@@ -194,9 +194,9 @@ fun AppsScreen(
                 singleLine = true,
                 shape = CircleShape,
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    unfocusedBorderColor = Color.Transparent,
+                    focusedContainerColor = ext.inputContainer,
+                    unfocusedContainerColor = ext.inputContainer,
+                    unfocusedBorderColor = ext.cardBorder,
                     focusedBorderColor = MaterialTheme.colorScheme.primary
                 ),
                 modifier = Modifier.fillMaxWidth()
@@ -209,6 +209,9 @@ fun AppsScreen(
                     FilterChip(
                         selected = selected,
                         onClick = { filterMode = mode },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = ext.cardContainer
+                        ),
                         leadingIcon = if (selected) {
                             {
                                 Icon(
@@ -371,6 +374,7 @@ fun AppsScreen(
         val defaultCat = config.defaultCategoryId?.let { id -> config.categories.firstOrNull { it.id == id } }
         AlertDialog(
             onDismissRequest = { showAddManual = false },
+            containerColor = TempoTheme.extended.dialogContainer,
             title = { Text("Aggiungi package manualmente") },
             text = {
                 Column(
@@ -465,6 +469,7 @@ private fun AppAssignmentBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = TempoTheme.extended.sheetContainer,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(

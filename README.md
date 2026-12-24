@@ -1,9 +1,15 @@
-# Tempo Famiglia (v1.11)
+# Tempo Famiglia (v1.12)
 
 Controllo genitori con **categorie sincronizzate tra più dispositivi Android**, pensato per affiancare Google Family Link **solo nel profilo secondario della bambina** (tablet e telefoni dei genitori).
 
 > [!IMPORTANT]
-> **Stato di verifica dell'APK:** l'APK debug in [`dist/tempo-famiglia-v1.11-debug.apk`](dist/tempo-famiglia-v1.11-debug.apk) (`versionCode 12`, `versionName 1.11`, `compileSdk`/`targetSdk 36` — Android 16) è **compilato, firmato e ispezionato staticamente**, ma **l'installazione reale (conferma Google Play Protect), il deploy Coolify e l'esecuzione a runtime su dispositivo reale/emulatore restano NON verificati**.
+> **Stato di verifica dell'APK:** l'APK debug in [`dist/tempo-famiglia-v1.12-debug.apk`](dist/tempo-famiglia-v1.12-debug.apk) (`versionCode 13`, `versionName 1.12`, `compileSdk`/`targetSdk 36` — Android 16) è **compilato, firmato e ispezionato staticamente**, ma **l'installazione reale (conferma Google Play Protect), il deploy Coolify e l'esecuzione a runtime su dispositivo reale/emulatore restano NON verificati**.
+
+## Novità v1.12: contrasto sfondo/container potenziato e transizioni push/pop
+
+- **Più contrasto chiaro/scuro:** in tema chiaro sfondo grigio-azzurro `#E6ECF4` con card bianche `#FFFFFF` + bordo sottile `#C9D3E3` (elevazione leggera); in tema scuro sfondo quasi nero `#080A0E` con container `#212836` e superfici annidate `#2C3446`. Coerente su tutte le schermate, bottom sheet, dialog, barra di navigazione, widget home e overlay di blocco, con contrasto testo WCAG AA verificato da test JVM.
+- **Transizioni push/pop stile iOS + predictive back:** navigazione tra tab principali, drill-down statistiche e step di onboarding con `AnimatedContent`, scorrimento da destra in ingresso / verso destra in uscita, parallasse ~1/4 sulla pagina sottostante, easing Material 3 emphasized (300ms) e supporto `PredictiveBackHandler` per Android 14–16.
+- **Versione aggiornata:** `versionCode 13`, `versionName 1.12`, `APP_VERSION = "1.12"`.
 
 ## Novità v1.11: restyling completo Material Design 3
 
@@ -159,7 +165,7 @@ Google Family Link offre limiti giornalieri **per dispositivo** e limiti per sin
 
 ```text
 parental-control-categorie/
-├── android/                  # Kotlin + Jetpack Compose Material 3 (minSdk 29, targetSdk 36, v1.11 / code 12)
+├── android/                  # Kotlin + Jetpack Compose Material 3 (minSdk 29, targetSdk 36, v1.12 / code 13)
 │   ├── app/src/main/java/it/mereu/tempofamiglia/
 │   │   ├── domain/           # Logica pura JVM: modelli, LimitEngine, ConfigMutations, PinCrypto, PinLockoutPolicy, OverlayStateMachine, UrlPolicy, UsageAccumulator, ForegroundEventResolver
 │   │   ├── data/             # JsonCodec, TokenCrypto (Keystore AES-GCM), LocalStore (atomico), SyncClient (HTTPS-only), AppRepository
@@ -171,7 +177,7 @@ parental-control-categorie/
 │   └── scripts/              # build-manual.sh e run-unit-tests.sh
 ├── server/                   # Server REST Node 24 (zero dipendenze esterne) + Dockerfile + test node --test
 └── dist/
-    └── tempo-famiglia-v1.11-debug.apk
+    └── tempo-famiglia-v1.12-debug.apk
 ```
 
 ---
@@ -185,7 +191,7 @@ parental-control-categorie/
 > - **NON** attivare Dati di utilizzo o Sovrapposizione per questa app nel profilo dei genitori.
 
 1. **Passa al profilo secondario** della bambina.
-2. Trasferisci `dist/tempo-famiglia-v1.11-debug.apk` in quel profilo e installalo.
+2. Trasferisci `dist/tempo-famiglia-v1.12-debug.apk` in quel profilo e installalo.
 3. Se **Google Family Link** chiede approvazione per origini sconosciute, autorizza temporaneamente dal telefono del genitore e richiudi l'opzione subito dopo l'installazione.
 4. Apri **Tempo Famiglia**, imposta nome bambina, nome dispositivo, **PIN genitore**, inserisci e verifica il tuo server HTTPS (es. `https://tempo.tuodominio.it`) e scegli **"Crea una nuova famiglia"**, **"Collega con codice famiglia"** oppure la modalità locale.
 

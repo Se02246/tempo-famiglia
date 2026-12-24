@@ -170,7 +170,9 @@ fun TodayScreen(
                                 leadingIconContentColor = ext.success
                             )
                         } else {
-                            AssistChipDefaults.assistChipColors()
+                            AssistChipDefaults.assistChipColors(
+                                containerColor = ext.cardContainer
+                            )
                         },
                         modifier = Modifier.padding(end = 12.dp)
                     )
@@ -231,9 +233,7 @@ fun TodayScreen(
             }
 
             // Hero card con anello di utilizzo totale
-            ElevatedHeroCard(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-            ) {
+            ElevatedHeroCard {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -566,6 +566,9 @@ fun TodayScreen(
                                 selected = statsRange == days,
                                 onClick = { statsRange = days },
                                 shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                                colors = SegmentedButtonDefaults.colors(
+                                    inactiveContainerColor = ext.cardContainer
+                                ),
                                 label = { Text(label) }
                             )
                         }

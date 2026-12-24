@@ -149,6 +149,9 @@ fun StatsDetailView(
                             selected = rangeDays == days,
                             onClick = { rangeDays = days },
                             shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                            colors = SegmentedButtonDefaults.colors(
+                                inactiveContainerColor = TempoTheme.extended.cardContainer
+                            ),
                             label = { Text(label) }
                         )
                     }

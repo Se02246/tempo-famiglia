@@ -538,7 +538,8 @@ fun ControlsScreen(
                         }
                         SurfaceCard(
                             modifier = Modifier.clickable { requirePin { editingDeviceOverride = devId to devLabel } },
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                            containerColor = TempoTheme.extended.cardNestedContainer,
+                            border = BorderStroke(1.dp, TempoTheme.extended.cardBorder)
                         ) {
                             ListItem(
                                 headlineContent = {
@@ -935,6 +936,7 @@ fun ControlsScreen(
     if (showResetConfirm) {
         AlertDialog(
             onDismissRequest = { showResetConfirm = false },
+            containerColor = TempoTheme.extended.dialogContainer,
             icon = { Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             title = { Text("Azzera utilizzo di oggi?") },
             text = { Text("I contatori e i tempi extra di oggi verranno riportati a zero.") },
@@ -972,6 +974,7 @@ private fun DefaultCategoryBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = TempoTheme.extended.sheetContainer,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
@@ -1064,6 +1067,7 @@ private fun DeviceLimitOverrideDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = TempoTheme.extended.dialogContainer,
         title = { Text("Limite per $deviceLabel") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1149,7 +1153,8 @@ private fun TimeStepperBox(
 ) {
     SurfaceCard(
         modifier = modifier,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        containerColor = TempoTheme.extended.cardNestedContainer,
+        border = BorderStroke(1.dp, TempoTheme.extended.cardBorder)
     ) {
         Column(
             modifier = Modifier
@@ -1204,6 +1209,7 @@ private fun CategoryEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = TempoTheme.extended.dialogContainer,
         title = { Text(if (isNew) "Nuova categoria" else "Modifica categoria") },
         text = {
             Column(
@@ -1471,6 +1477,7 @@ private fun ProfileEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = TempoTheme.extended.dialogContainer,
         icon = { Icon(Icons.Rounded.Person, contentDescription = null) },
         title = { Text("Profilo bambina") },
         text = {

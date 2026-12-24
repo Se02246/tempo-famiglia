@@ -153,14 +153,14 @@ class BlockOverlayManager(
         val onPrimary = if (isDark) Color.parseColor("#FF062E6F") else Color.WHITE
         val primaryContainer = if (isDark) Color.parseColor("#FF0842A0") else Color.parseColor("#FFD3E3FD")
         val onPrimaryContainer = if (isDark) Color.parseColor("#FFD3E3FD") else Color.parseColor("#FF041E49")
-        val cardSurface = if (isDark) Color.parseColor("#FF191C20") else Color.parseColor("#FFF6F8FC")
-        val surfaceHigh = if (isDark) Color.parseColor("#FF282A2F") else Color.parseColor("#FFE9EEF6")
-        val inputSurface = if (isDark) Color.parseColor("#FF111318") else Color.WHITE
-        val textPrimary = if (isDark) Color.parseColor("#FFE2E2E9") else Color.parseColor("#FF1A1C1E")
-        val textSecondary = if (isDark) Color.parseColor("#FFC4C6D0") else Color.parseColor("#FF44474F")
-        val outlineVariant = if (isDark) Color.parseColor("#FF44474F") else Color.parseColor("#FFC4C6D0")
+        val cardSurface = if (isDark) Color.parseColor("#FF212836") else Color.WHITE
+        val surfaceHigh = if (isDark) Color.parseColor("#FF2C3446") else Color.parseColor("#FFF1F5FA")
+        val inputSurface = if (isDark) Color.parseColor("#FF131720") else Color.WHITE
+        val textPrimary = if (isDark) Color.parseColor("#FFECEEF5") else Color.parseColor("#FF16191D")
+        val textSecondary = if (isDark) Color.parseColor("#FFC0C6D5") else Color.parseColor("#FF424752")
+        val outlineVariant = if (isDark) Color.parseColor("#FF364056") else Color.parseColor("#FFC9D3E3")
         val errorColor = if (isDark) Color.parseColor("#FFF2B8B5") else Color.parseColor("#FFB3261E")
-        val scrim = if (isDark) Color.parseColor("#E60C0E13") else Color.parseColor("#F2FDFBFF")
+        val scrim = if (isDark) Color.parseColor("#EB080A0E") else Color.parseColor("#F0DCE4F0")
         val mediumTypeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
 
         val root = ScrollView(context).apply {

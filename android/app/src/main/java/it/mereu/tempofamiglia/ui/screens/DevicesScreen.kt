@@ -759,6 +759,7 @@ fun DevicesScreen(
     if (showRegenerateConfirm) {
         AlertDialog(
             onDismissRequest = { showRegenerateConfirm = false },
+            containerColor = TempoTheme.extended.dialogContainer,
             title = { Text("Rigenerare il codice famiglia?") },
             text = {
                 Text("Il codice precedente smetterà subito di funzionare per collegare nuovi dispositivi o ripristinare il PIN. I dispositivi già collegati resteranno connessi.")
@@ -793,6 +794,7 @@ fun DevicesScreen(
     newCodeDialogValue?.let { generatedCode ->
         AlertDialog(
             onDismissRequest = { newCodeDialogValue = null },
+            containerColor = TempoTheme.extended.dialogContainer,
             title = { Text("Salva il tuo codice famiglia") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -827,6 +829,7 @@ fun DevicesScreen(
     if (showSignOutConfirm) {
         AlertDialog(
             onDismissRequest = { showSignOutConfirm = false },
+            containerColor = TempoTheme.extended.dialogContainer,
             icon = { Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             title = { Text("Esci da questo dispositivo?") },
             text = {
@@ -864,6 +867,7 @@ fun DevicesScreen(
         var newName by remember { mutableStateOf(currentName) }
         AlertDialog(
             onDismissRequest = { renameTarget = null },
+            containerColor = TempoTheme.extended.dialogContainer,
             icon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
             title = { Text("Rinomina dispositivo") },
             text = {
@@ -898,6 +902,7 @@ fun DevicesScreen(
     removeTarget?.let { dev ->
         AlertDialog(
             onDismissRequest = { removeTarget = null },
+            containerColor = TempoTheme.extended.dialogContainer,
             icon = { Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             title = { Text("Rimuovi ${dev.deviceName}?") },
             text = { Text("Il token di questo dispositivo verrà revocato subito.") },

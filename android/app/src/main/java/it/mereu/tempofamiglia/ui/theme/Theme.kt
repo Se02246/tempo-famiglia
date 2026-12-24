@@ -29,6 +29,13 @@ data class TempoExtendedColors(
     val onWarning: Color,
     val warningContainer: Color,
     val onWarningContainer: Color,
+    val cardContainer: Color,
+    val cardNestedContainer: Color,
+    val cardBorder: Color,
+    val sheetContainer: Color,
+    val dialogContainer: Color,
+    val navBarContainer: Color,
+    val inputContainer: Color,
     val isDark: Boolean
 )
 
@@ -41,6 +48,13 @@ private val LightExtendedColors = TempoExtendedColors(
     onWarning = Color(0xFFFFFFFF),
     warningContainer = Color(0xFFFEF7E0),
     onWarningContainer = Color(0xFF6B3A00),
+    cardContainer = Color(0xFFFFFFFF),
+    cardNestedContainer = Color(0xFFF1F5FA),
+    cardBorder = Color(0xFFC9D3E3),
+    sheetContainer = Color(0xFFFFFFFF),
+    dialogContainer = Color(0xFFFFFFFF),
+    navBarContainer = Color(0xFFFFFFFF),
+    inputContainer = Color(0xFFFFFFFF),
     isDark = false
 )
 
@@ -53,6 +67,13 @@ private val DarkExtendedColors = TempoExtendedColors(
     onWarning = Color(0xFF432C00),
     warningContainer = Color(0xFF5C3E00),
     onWarningContainer = Color(0xFFFFE59E),
+    cardContainer = Color(0xFF212836),
+    cardNestedContainer = Color(0xFF2C3446),
+    cardBorder = Color(0xFF364056),
+    sheetContainer = Color(0xFF1D2330),
+    dialogContainer = Color(0xFF212836),
+    navBarContainer = Color(0xFF131720),
+    inputContainer = Color(0xFF1D2432),
     isDark = true
 )
 
@@ -83,24 +104,24 @@ private val TempoLightColorScheme = lightColorScheme(
     onError = Color(0xFFFFFFFF),
     errorContainer = Color(0xFFF9DEDC),
     onErrorContainer = Color(0xFF410E0B),
-    background = Color(0xFFFDFBFF),
-    onBackground = Color(0xFF1A1C1E),
-    surface = Color(0xFFFDFBFF),
-    onSurface = Color(0xFF1A1C1E),
-    surfaceVariant = Color(0xFFE1E2EC),
-    onSurfaceVariant = Color(0xFF44474F),
+    background = Color(0xFFE6ECF4),
+    onBackground = Color(0xFF16191D),
+    surface = Color(0xFFE6ECF4),
+    onSurface = Color(0xFF16191D),
+    surfaceVariant = Color(0xFFDCE3EE),
+    onSurfaceVariant = Color(0xFF424752),
     surfaceTint = Color(0xFF1A73E8),
     inverseSurface = Color(0xFF2F3033),
     inverseOnSurface = Color(0xFFF1F0F4),
     inversePrimary = Color(0xFFA8C7FA),
-    outline = Color(0xFF74777F),
-    outlineVariant = Color(0xFFC4C6D0),
+    outline = Color(0xFF646C7C),
+    outlineVariant = Color(0xFFC8D2E2),
     scrim = Color(0xFF000000),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF6F8FC),
-    surfaceContainer = Color(0xFFF0F3F9),
-    surfaceContainerHigh = Color(0xFFE9EEF6),
-    surfaceContainerHighest = Color(0xFFE1E6F0)
+    surfaceContainerLow = Color(0xFFF3F6FB),
+    surfaceContainer = Color(0xFFE6ECF4),
+    surfaceContainerHigh = Color(0xFFDCE4F0),
+    surfaceContainerHighest = Color(0xFFCFD9E8)
 )
 
 private val TempoDarkColorScheme = darkColorScheme(
@@ -120,24 +141,24 @@ private val TempoDarkColorScheme = darkColorScheme(
     onError = Color(0xFF601410),
     errorContainer = Color(0xFF8C1D18),
     onErrorContainer = Color(0xFFF9DEDC),
-    background = Color(0xFF111318),
-    onBackground = Color(0xFFE2E2E9),
-    surface = Color(0xFF111318),
-    onSurface = Color(0xFFE2E2E9),
-    surfaceVariant = Color(0xFF44474F),
-    onSurfaceVariant = Color(0xFFC4C6D0),
+    background = Color(0xFF080A0E),
+    onBackground = Color(0xFFECEEF5),
+    surface = Color(0xFF080A0E),
+    onSurface = Color(0xFFECEEF5),
+    surfaceVariant = Color(0xFF2B3242),
+    onSurfaceVariant = Color(0xFFC0C6D5),
     surfaceTint = Color(0xFFA8C7FA),
     inverseSurface = Color(0xFFE2E2E9),
     inverseOnSurface = Color(0xFF2E3036),
     inversePrimary = Color(0xFF1A73E8),
-    outline = Color(0xFF8E9099),
-    outlineVariant = Color(0xFF44474F),
+    outline = Color(0xFF8C94A8),
+    outlineVariant = Color(0xFF343D52),
     scrim = Color(0xFF000000),
-    surfaceContainerLowest = Color(0xFF0C0E13),
-    surfaceContainerLow = Color(0xFF191C20),
-    surfaceContainer = Color(0xFF1D2024),
-    surfaceContainerHigh = Color(0xFF282A2F),
-    surfaceContainerHighest = Color(0xFF33353A)
+    surfaceContainerLowest = Color(0xFF05070A),
+    surfaceContainerLow = Color(0xFF131720),
+    surfaceContainer = Color(0xFF191F2B),
+    surfaceContainerHigh = Color(0xFF212836),
+    surfaceContainerHighest = Color(0xFF2E3648)
 )
 
 // Scala tipografica ufficiale Material Design 3 (senza colori hardcoded per light/dark e font scaling)

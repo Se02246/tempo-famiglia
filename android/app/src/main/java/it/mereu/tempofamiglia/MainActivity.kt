@@ -33,8 +33,8 @@ class MainActivity : ComponentActivity() {
 
         val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-        val bgColor = if (isDark) AndroidColor.parseColor("#FF111318") else AndroidColor.parseColor("#FFFDFBFF")
-        val textColor = if (isDark) AndroidColor.parseColor("#FFE2E2E9") else AndroidColor.parseColor("#FF1A1C1E")
+        val bgColor = if (isDark) AndroidColor.parseColor("#FF080A0E") else AndroidColor.parseColor("#FFE6ECF4")
+        val textColor = if (isDark) AndroidColor.parseColor("#FFECEEF5") else AndroidColor.parseColor("#FF16191D")
         val accentColor = if (isDark) AndroidColor.parseColor("#FFA8C7FA") else AndroidColor.parseColor("#FF1A73E8")
 
         // Rete di sicurezza: salva eventuali crash non catturati e li mostra al prossimo avvio

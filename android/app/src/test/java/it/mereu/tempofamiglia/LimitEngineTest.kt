@@ -10,6 +10,7 @@ import it.mereu.tempofamiglia.domain.DeviceLimitMode
 import it.mereu.tempofamiglia.domain.DowntimeRule
 import it.mereu.tempofamiglia.domain.ForegroundEventResolver
 import it.mereu.tempofamiglia.domain.LimitEngine
+import it.mereu.tempofamiglia.domain.MainNavState
 import it.mereu.tempofamiglia.domain.OverlayAction
 import it.mereu.tempofamiglia.domain.OverlayStateMachine
 import it.mereu.tempofamiglia.domain.PermissionSnapshot
@@ -20,6 +21,8 @@ import it.mereu.tempofamiglia.domain.RemoteTotals
 import it.mereu.tempofamiglia.domain.SeedDefaults
 import it.mereu.tempofamiglia.domain.SimpleUsageEvent
 import it.mereu.tempofamiglia.domain.StatsEngine
+import it.mereu.tempofamiglia.domain.StepNavState
+import it.mereu.tempofamiglia.domain.TransitionDirection
 import it.mereu.tempofamiglia.domain.UrlPolicy
 import it.mereu.tempofamiglia.domain.UsageAccumulator
 import it.mereu.tempofamiglia.domain.UsageDelta
@@ -905,5 +908,142 @@ class LimitEngineTest {
         assertTrue(sm.onForegroundEvaluation(launcher, allowedLauncher, isOverlayVisible = false) is OverlayAction.Keep)
         assertNull(sm.activeBlockedPackage)
         assertTrue(sm.onForegroundEvaluation(netflix, blockedNetflix, isOverlayVisible = false) is OverlayAction.Show)
+    }
+
+    @Test
+    fun navigationStackPushPopBackAndZIndexOrdering() {
+        val initial = MainNavState<String>()
+        assertEquals(0, initial.tabIndex)
+        assertNull(initial.currentDetail)
+        assertFalse(initial.canGoBack)
+        assertEquals(TransitionDirection.NONE, initial.direction)
+
+        // Avanzamento tra tab principali: PUSH e zIndex crescente
+        val controls = initial.selectTab(1)
+        assertEquals(1, controls.tabIndex)
+        assertEquals(TransitionDirection.PUSH, controls.direction)
+        assertTrue(controls.zIndex > initial.zIndex)
+        assertTrue(controls.canGoBack)
+
+        val devices = controls.selectTab(3)
+        assertEquals(3, devices.tabIndex)
+        assertEquals(TransitionDirection.PUSH, devices.direction)
+        assertTrue(devices.zIndex > controls.zIndex)
+
+        // Ritorno verso tab precedente: POP e zIndex decrescente
+        val backToToday = devices.selectTab(0)
+        assertEquals(0, backToToday.tabIndex)
+        assertEquals(TransitionDirection.POP, backToToday.direction)
+        assertTrue(backToToday.zIndex < devices.zIndex)
+        assertFalse(backToToday.canGoBack)
+
+        // Drill-down statistiche multi-livello: PUSH -> PUSH -> POP -> POP
+        val cat = backToToday.pushDetail("cat:giochi")
+        assertEquals("cat:giochi", cat.currentDetail)
+        assertEquals(TransitionDirection.PUSH, cat.direction)
+        assertTrue(cat.canGoBack)
+
+        val app = cat.pushDetail("app:roblox")
+        assertEquals("app:roblox", app.currentDetail)
+        assertEquals(TransitionDirection.PUSH, app.direction)
+        assertTrue(app.zIndex > cat.zIndex)
+
+        // Push duplicato identico è no-op
+        assertEquals(app, app.pushDetail("app:roblox"))
+
+        val pop1 = app.popBack()
+        assertEquals("cat:giochi", pop1.currentDetail)
+        assertEquals(TransitionDirection.POP, pop1.direction)
+        assertTrue(pop1.zIndex < app.zIndex)
+
+        // Tapping sul tab attivo chiude lo stack di dettaglio con POP
+        val tapActive = app.selectTab(0)
+        assertNull(tapActive.currentDetail)
+        assertEquals(TransitionDirection.POP, tapActive.direction)
+        assertFalse(tapActive.canGoBack)
+
+        // Back da tab non-TODAY torna a TODAY con POP
+        val backFromApps = initial.selectTab(2).popBack()
+        assertEquals(0, backFromApps.tabIndex)
+        assertEquals(TransitionDirection.POP, backFromApps.direction)
+        assertFalse(backFromApps.canGoBack)
+
+        // StepNavState (onboarding)
+        val s1 = StepNavState(listOf("PROFILE"))
+        assertFalse(s1.canGoBack)
+        val s2 = s1.push("PIN")
+        assertEquals("PIN", s2.current)
+        assertEquals(TransitionDirection.PUSH, s2.direction)
+        assertTrue(s2.canGoBack)
+        val s3 = s2.push("SERVER")
+        assertTrue(s3.zIndex > s2.zIndex)
+        val sBack = s3.pop()
+        assertEquals("PIN", sBack.current)
+        assertEquals(TransitionDirection.POP, sBack.direction)
+        assertTrue(sBack.zIndex < s3.zIndex)
+        val sCreated = s3.replaceRoot("CREATED_CODE")
+        assertEquals("CREATED_CODE", sCreated.current)
+        assertEquals(TransitionDirection.PUSH, sCreated.direction)
+        assertFalse(sCreated.canGoBack)
+        assertEquals(sCreated, sCreated.pop())
+    }
+
+    @Test
+    fun themeLightAndDarkContrastMeetsWcagAA() {
+        fun relativeLuminance(hex: String): Double {
+            val clean = hex.removePrefix("#")
+            val r = clean.substring(0, 2).toInt(16) / 255.0
+            val g = clean.substring(2, 4).toInt(16) / 255.0
+            val b = clean.substring(4, 6).toInt(16) / 255.0
+            fun lin(c: Double) = if (c <= 0.03928) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+            return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        }
+
+        fun contrastRatio(a: String, b: String): Double {
+            val l1 = relativeLuminance(a)
+            val l2 = relativeLuminance(b)
+            return (maxOf(l1, l2) + 0.05) / (minOf(l1, l2) + 0.05)
+        }
+
+        // Light palette
+        val lightBg = "#E6ECF4"
+        val lightCard = "#FFFFFF"
+        val lightNested = "#F1F5FA"
+        val lightOn = "#16191D"
+        val lightOnVar = "#424752"
+        val lightPrimary = "#1A73E8"
+        val lightTertiary = "#5A6170"
+
+        // Chiara separazione sfondo vs container (almeno 1.15:1 tra #E6ECF4 e #FFFFFF)
+        assertTrue(contrastRatio(lightBg, lightCard) >= 1.15)
+        assertTrue(contrastRatio(lightBg, lightOn) >= 4.5)
+        assertTrue(contrastRatio(lightBg, lightOnVar) >= 4.5)
+        assertTrue(contrastRatio(lightCard, lightOn) >= 4.5)
+        assertTrue(contrastRatio(lightCard, lightOnVar) >= 4.5)
+        assertTrue(contrastRatio(lightCard, lightPrimary) >= 4.5)
+        assertTrue(contrastRatio(lightCard, lightTertiary) >= 4.5)
+        assertTrue(contrastRatio(lightNested, lightOn) >= 4.5)
+        assertTrue(contrastRatio(lightNested, lightOnVar) >= 4.5)
+
+        // Dark palette
+        val darkBg = "#080A0E"
+        val darkCard = "#212836"
+        val darkNested = "#2C3446"
+        val darkOn = "#ECEEF5"
+        val darkOnVar = "#C0C6D5"
+        val darkPrimary = "#A8C7FA"
+        val darkTertiary = "#9BA3B6"
+
+        // Netta separazione sfondo quasi nero vs container più chiaro
+        assertTrue(contrastRatio(darkBg, darkCard) >= 1.30)
+        assertTrue(contrastRatio(darkBg, darkOn) >= 4.5)
+        assertTrue(contrastRatio(darkBg, darkOnVar) >= 4.5)
+        assertTrue(contrastRatio(darkCard, darkOn) >= 4.5)
+        assertTrue(contrastRatio(darkCard, darkOnVar) >= 4.5)
+        assertTrue(contrastRatio(darkCard, darkPrimary) >= 4.5)
+        assertTrue(contrastRatio(darkCard, darkTertiary) >= 4.5)
+        assertTrue(contrastRatio(darkNested, darkOn) >= 4.5)
+        assertTrue(contrastRatio(darkNested, darkOnVar) >= 4.5)
+        assertTrue(contrastRatio(darkNested, darkPrimary) >= 4.5)
     }
 }
