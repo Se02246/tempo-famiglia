@@ -47,7 +47,7 @@ No `AccessibilityService` and no `Device Admin`.
 - Only package name, category, daily usage minutes, role, device name, and permission booleans are synced to **your** server.
 - No screen contents, no location, no ads, no third-party analytics.
 - Group codes are stored as salted HMAC-SHA256 hashes on the server and encrypted with Android Keystore on-device.
-- Usage history is retained for 90 days and then automatically deleted.
+- Daily usage history (a few KB/day by category, device, and app) is kept permanently on **your** server and locally with no automatic expiration until you manually delete it from the app behind the PIN, with CSV/JSON export available.
 
 ## Development
 

@@ -1,4 +1,4 @@
-import { getLastNDaysKeys, getRomeDayOfWeek } from './time.js';
+import { dayKeyToUtcDays, getDayKeysBetween, getLastNDaysKeys, getRomeDayOfWeek, isValidDayKey, shiftDayKey } from './time.js';
 
 export function getEffectiveCategoryLimitSeconds(category, config, dayKey, dayOfWeek) {
   if (!category || !category.enabled) return null;
@@ -299,7 +299,8 @@ export function computeDayTotals(family, dayKey) {
   };
 }
 
-export const STATS_RETENTION_DAYS = 90;
+export const STATS_RETENTION_DAYS = null;
+export const MAX_STATS_SPAN_DAYS = 3660;
 
 export function computeHistory7Days(family, todayKey) {
   const keys = getLastNDaysKeys(todayKey, 7);
@@ -317,20 +318,47 @@ export function computeHistory7Days(family, todayKey) {
   });
 }
 
-function addToNested(map, k1, k2, amount) {
-  if (!map[k1]) map[k1] = {};
-  map[k1][k2] = (map[k1][k2] || 0) + amount;
+function extractBucketRecords(bucket, resolveCatFallback) {
+  const records = [];
+  if (!bucket || typeof bucket !== 'object') return records;
+  const catBuckets = bucket.byDevicePackageCategory;
+  const legacyBuckets = bucket.byDevicePackage || {};
+
+  if (catBuckets && typeof catBuckets === 'object') {
+    for (const [devId, pkgMap] of Object.entries(catBuckets)) {
+      for (const [pkg, catMap] of Object.entries(pkgMap || {})) {
+        for (const [catKey, rawSecs] of Object.entries(catMap || {})) {
+          const secs = Number.isFinite(rawSecs) && rawSecs > 0 ? Math.round(rawSecs) : 0;
+          if (secs <= 0) continue;
+          records.push({
+            devId,
+            pkg,
+            catId: catKey === '__none__' ? null : catKey,
+            secs,
+          });
+        }
+      }
+    }
+  }
+
+  for (const [devId, pkgMap] of Object.entries(legacyBuckets)) {
+    for (const [pkg, rawSecs] of Object.entries(pkgMap || {})) {
+      if (catBuckets?.[devId]?.[pkg]) continue;
+      const secs = Number.isFinite(rawSecs) && rawSecs > 0 ? Math.round(rawSecs) : 0;
+      if (secs <= 0) continue;
+      records.push({
+        devId,
+        pkg,
+        catId: resolveCatFallback(pkg),
+        secs,
+      });
+    }
+  }
+  return records;
 }
 
-/**
- * Aggregati giornalieri per giorno × dispositivo × package × categoria (fino a 90 giorni).
- * Legge `byDevicePackageCategory` quando presente (categoria effettiva al momento dell'uso)
- * e ripiega sui bucket legacy `byDevicePackage` risolvendo la categoria corrente.
- */
-export function computeRangeStats(family, todayKey, days = 7) {
-  const clampedDays = Math.max(1, Math.min(STATS_RETENTION_DAYS, Math.round(days)));
-  const config = family.config || {};
-  const categories = Array.isArray(config.categories) ? config.categories : [];
+function buildCategoryResolver(config) {
+  const categories = Array.isArray(config?.categories) ? config.categories : [];
   const pkgToExplicit = new Map();
   for (const cat of categories) {
     if (!cat || !Array.isArray(cat.packages)) continue;
@@ -338,9 +366,9 @@ export function computeRangeStats(family, todayKey, days = 7) {
       if (typeof pkg === 'string' && !pkgToExplicit.has(pkg)) pkgToExplicit.set(pkg, cat.id);
     }
   }
-  const exemptSet = new Set(Array.isArray(config.exemptPackages) ? config.exemptPackages : []);
+  const exemptSet = new Set(Array.isArray(config?.exemptPackages) ? config.exemptPackages : []);
   const activeDefaultCatId =
-    typeof config.defaultCategoryId === 'string' &&
+    typeof config?.defaultCategoryId === 'string' &&
     categories.some((c) => c && c.id === config.defaultCategoryId && c.enabled)
       ? config.defaultCategoryId
       : null;
@@ -350,13 +378,83 @@ export function computeRangeStats(family, todayKey, days = 7) {
     return activeDefaultCatId;
   };
   const categoryNameMap = new Map(categories.map((c) => [c.id, c.name]));
+  return { resolveCatFallback, categoryNameMap };
+}
 
-  const dayKeys = getLastNDaysKeys(todayKey, clampedDays);
+function bucketHasData(bucket) {
+  if (!bucket || typeof bucket !== 'object') return false;
+  if (bucket.byDevicePackageCategory && typeof bucket.byDevicePackageCategory === 'object') {
+    for (const pkgMap of Object.values(bucket.byDevicePackageCategory)) {
+      for (const catMap of Object.values(pkgMap || {})) {
+        for (const secs of Object.values(catMap || {})) {
+          if (Number.isFinite(secs) && secs > 0) return true;
+        }
+      }
+    }
+  }
+  if (bucket.byDevicePackage && typeof bucket.byDevicePackage === 'object') {
+    for (const pkgMap of Object.values(bucket.byDevicePackage)) {
+      for (const secs of Object.values(pkgMap || {})) {
+        if (Number.isFinite(secs) && secs > 0) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Aggregati giornalieri permanenti per giorno × dispositivo × package × categoria.
+ * Supporta intervalli arbitrari (`days`, `from`/`to`, `all`) e calcola il periodo precedente per il confronto.
+ */
+export function computeRangeStats(family, todayKey, options = {}) {
+  const opts = typeof options === 'number' ? { days: options } : (options || {});
+  const config = family.config || {};
+  const { resolveCatFallback, categoryNameMap } = buildCategoryResolver(config);
+
+  const recordedDays = Object.entries(family.usageByDay || {})
+    .filter(([dayKey, bucket]) => isValidDayKey(dayKey) && bucketHasData(bucket))
+    .map(([dayKey]) => dayKey)
+    .sort();
+  const earliestDay = recordedDays.length > 0 ? recordedDays[0] : null;
+  const recordedDaysCount = recordedDays.length;
+
+  let allTime = false;
+  let startDay = todayKey;
+  let endDay = todayKey;
+  let dayKeys;
+
+  if (opts.all === true) {
+    allTime = true;
+    endDay = todayKey;
+    startDay = earliestDay && earliestDay <= todayKey ? earliestDay : todayKey;
+    const span = dayKeyToUtcDays(endDay) - dayKeyToUtcDays(startDay) + 1;
+    if (span <= MAX_STATS_SPAN_DAYS) {
+      dayKeys = getDayKeysBetween(startDay, endDay);
+    } else {
+      const union = new Set(recordedDays);
+      union.add(todayKey);
+      dayKeys = Array.from(union).sort();
+      startDay = dayKeys[0] || todayKey;
+      endDay = dayKeys[dayKeys.length - 1] || todayKey;
+    }
+  } else if (opts.from && opts.to && isValidDayKey(opts.from) && isValidDayKey(opts.to) && opts.from <= opts.to) {
+    startDay = opts.from;
+    endDay = opts.to;
+    dayKeys = getDayKeysBetween(startDay, endDay);
+  } else {
+    const rawDays = Number.isFinite(opts.days) ? opts.days : 7;
+    const clampedDays = Math.max(1, Math.min(MAX_STATS_SPAN_DAYS, Math.round(rawDays)));
+    dayKeys = getLastNDaysKeys(todayKey, clampedDays);
+    startDay = dayKeys[0];
+    endDay = dayKeys[dayKeys.length - 1];
+  }
+
   let totalSeconds = 0;
   const daysList = [];
   const byCategory = {};
   const byDevice = {};
   const byPackage = {};
+  const records = [];
 
   const ensureCat = (catId) => {
     if (!byCategory[catId]) {
@@ -406,82 +504,175 @@ export function computeRangeStats(family, todayKey, days = 7) {
       byDevice: {},
       byPackage: {},
     };
-    if (bucket) {
-      const records = [];
-      const catBuckets = bucket.byDevicePackageCategory;
-      const legacyBuckets = bucket.byDevicePackage || {};
+    const dayRecords = extractBucketRecords(bucket, resolveCatFallback);
+    for (const r of dayRecords) {
+      records.push({
+        dayKey,
+        deviceId: r.devId,
+        packageName: r.pkg,
+        categoryId: r.catId,
+        seconds: r.secs,
+      });
 
-      if (catBuckets && typeof catBuckets === 'object') {
-        for (const [devId, pkgMap] of Object.entries(catBuckets)) {
-          for (const [pkg, catMap] of Object.entries(pkgMap || {})) {
-            for (const [catKey, rawSecs] of Object.entries(catMap || {})) {
-              const secs = Number.isFinite(rawSecs) && rawSecs > 0 ? Math.round(rawSecs) : 0;
-              if (secs <= 0) continue;
-              records.push({
-                devId,
-                pkg,
-                catId: catKey === '__none__' ? null : catKey,
-                secs,
-              });
-            }
-          }
-        }
-      }
+      totalSeconds += r.secs;
+      dayEntry.totalSeconds += r.secs;
+      dayEntry.byDevice[r.devId] = (dayEntry.byDevice[r.devId] || 0) + r.secs;
+      dayEntry.byPackage[r.pkg] = (dayEntry.byPackage[r.pkg] || 0) + r.secs;
 
-      // Retrocompatibilità: eventuali bucket legacy non ancora presenti in byDevicePackageCategory
-      for (const [devId, pkgMap] of Object.entries(legacyBuckets)) {
-        for (const [pkg, rawSecs] of Object.entries(pkgMap || {})) {
-          if (catBuckets?.[devId]?.[pkg]) continue;
-          const secs = Number.isFinite(rawSecs) && rawSecs > 0 ? Math.round(rawSecs) : 0;
-          if (secs <= 0) continue;
-          records.push({
-            devId,
-            pkg,
-            catId: resolveCatFallback(pkg),
-            secs,
-          });
-        }
-      }
+      const dObj = ensureDev(r.devId);
+      dObj.totalSeconds += r.secs;
+      dObj.byDay[dayKey] = (dObj.byDay[dayKey] || 0) + r.secs;
+      dObj.byPackage[r.pkg] = (dObj.byPackage[r.pkg] || 0) + r.secs;
 
-      for (const r of records) {
-        totalSeconds += r.secs;
-        dayEntry.totalSeconds += r.secs;
-        dayEntry.byDevice[r.devId] = (dayEntry.byDevice[r.devId] || 0) + r.secs;
-        dayEntry.byPackage[r.pkg] = (dayEntry.byPackage[r.pkg] || 0) + r.secs;
+      const pObj = ensurePkg(r.pkg);
+      pObj.totalSeconds += r.secs;
+      pObj.lastCategoryId = r.catId;
+      pObj.byDay[dayKey] = (pObj.byDay[dayKey] || 0) + r.secs;
+      pObj.byDevice[r.devId] = (pObj.byDevice[r.devId] || 0) + r.secs;
 
-        const dObj = ensureDev(r.devId);
-        dObj.totalSeconds += r.secs;
-        dObj.byDay[dayKey] = (dObj.byDay[dayKey] || 0) + r.secs;
-        dObj.byPackage[r.pkg] = (dObj.byPackage[r.pkg] || 0) + r.secs;
-
-        const pObj = ensurePkg(r.pkg);
-        pObj.totalSeconds += r.secs;
-        pObj.lastCategoryId = r.catId;
-        pObj.byDay[dayKey] = (pObj.byDay[dayKey] || 0) + r.secs;
-        pObj.byDevice[r.devId] = (pObj.byDevice[r.devId] || 0) + r.secs;
-
-        if (r.catId) {
-          dayEntry.byCategory[r.catId] = (dayEntry.byCategory[r.catId] || 0) + r.secs;
-          dObj.byCategory[r.catId] = (dObj.byCategory[r.catId] || 0) + r.secs;
-          const cObj = ensureCat(r.catId);
-          cObj.totalSeconds += r.secs;
-          cObj.byDay[dayKey] = (cObj.byDay[dayKey] || 0) + r.secs;
-          cObj.byDevice[r.devId] = (cObj.byDevice[r.devId] || 0) + r.secs;
-          cObj.byPackage[r.pkg] = (cObj.byPackage[r.pkg] || 0) + r.secs;
-        }
+      if (r.catId) {
+        dayEntry.byCategory[r.catId] = (dayEntry.byCategory[r.catId] || 0) + r.secs;
+        dObj.byCategory[r.catId] = (dObj.byCategory[r.catId] || 0) + r.secs;
+        const cObj = ensureCat(r.catId);
+        cObj.totalSeconds += r.secs;
+        cObj.byDay[dayKey] = (cObj.byDay[dayKey] || 0) + r.secs;
+        cObj.byDevice[r.devId] = (cObj.byDevice[r.devId] || 0) + r.secs;
+        cObj.byPackage[r.pkg] = (cObj.byPackage[r.pkg] || 0) + r.secs;
       }
     }
     daysList.push(dayEntry);
   }
 
+  let previousPeriod = null;
+  if (!allTime && dayKeys.length > 0) {
+    const count = dayKeys.length;
+    const prevTo = shiftDayKey(startDay, -1);
+    const prevFrom = shiftDayKey(startDay, -count);
+    const prevKeys = getDayKeysBetween(prevFrom, prevTo);
+    let prevTotal = 0;
+    const prevByCategory = {};
+    const prevByDevice = {};
+    const prevByPackage = {};
+    const prevDailyTotals = [];
+
+    for (const pk of prevKeys) {
+      let dayTotal = 0;
+      const prevRecords = extractBucketRecords(family.usageByDay?.[pk], resolveCatFallback);
+      for (const r of prevRecords) {
+        dayTotal += r.secs;
+        prevTotal += r.secs;
+        prevByDevice[r.devId] = (prevByDevice[r.devId] || 0) + r.secs;
+        prevByPackage[r.pkg] = (prevByPackage[r.pkg] || 0) + r.secs;
+        if (r.catId) {
+          prevByCategory[r.catId] = (prevByCategory[r.catId] || 0) + r.secs;
+        }
+      }
+      prevDailyTotals.push(dayTotal);
+    }
+
+    previousPeriod = {
+      from: prevFrom,
+      to: prevTo,
+      days: count,
+      totalSeconds: prevTotal,
+      byCategory: prevByCategory,
+      byDevice: prevByDevice,
+      byPackage: prevByPackage,
+      dailyTotals: prevDailyTotals,
+    };
+  }
+
   return {
     today: todayKey,
-    days: clampedDays,
+    from: startDay,
+    to: endDay,
+    days: dayKeys.length,
+    allTime,
+    earliestDay,
+    recordedDaysCount,
     retentionDays: STATS_RETENTION_DAYS,
     totalSeconds,
     daysList,
     byCategory,
     byDevice,
     byPackage,
+    records,
+    previousPeriod,
+  };
+}
+
+export function escapeCsvCell(value) {
+  const str = value === null || value === undefined ? '' : String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function exportStatsToCsv(statsReport, family) {
+  const config = family?.config || {};
+  const { categoryNameMap } = buildCategoryResolver(config);
+  const rows = [
+    ['date', 'device_id', 'device_name', 'category_id', 'category_name', 'package_name', 'seconds', 'minutes'].join(','),
+  ];
+  const sorted = [...(statsReport?.records || [])].sort((a, b) => {
+    if (a.dayKey !== b.dayKey) return a.dayKey.localeCompare(b.dayKey);
+    if (a.deviceId !== b.deviceId) return a.deviceId.localeCompare(b.deviceId);
+    return a.packageName.localeCompare(b.packageName);
+  });
+  for (const r of sorted) {
+    const devName = family?.devices?.[r.deviceId]?.deviceName || r.deviceId;
+    const catId = r.categoryId || '';
+    const catName = r.categoryId ? (categoryNameMap.get(r.categoryId) || r.categoryId) : '';
+    const minutes = (r.seconds / 60).toFixed(2);
+    rows.push(
+      [
+        r.dayKey,
+        r.deviceId,
+        devName,
+        catId,
+        catName,
+        r.packageName,
+        r.seconds,
+        minutes,
+      ].map(escapeCsvCell).join(',')
+    );
+  }
+  return rows.join('\n') + '\n';
+}
+
+export function exportStatsToJson(statsReport, family, exportedAtMs = Date.now()) {
+  const config = family?.config || {};
+  const { categoryNameMap } = buildCategoryResolver(config);
+  const sorted = [...(statsReport?.records || [])]
+    .sort((a, b) => {
+      if (a.dayKey !== b.dayKey) return a.dayKey.localeCompare(b.dayKey);
+      if (a.deviceId !== b.deviceId) return a.deviceId.localeCompare(b.deviceId);
+      return a.packageName.localeCompare(b.packageName);
+    })
+    .map((r) => ({
+      dayKey: r.dayKey,
+      deviceId: r.deviceId,
+      deviceName: family?.devices?.[r.deviceId]?.deviceName || r.deviceId,
+      categoryId: r.categoryId || null,
+      categoryName: r.categoryId ? (categoryNameMap.get(r.categoryId) || r.categoryId) : null,
+      packageName: r.packageName,
+      seconds: r.seconds,
+      minutes: Number((r.seconds / 60).toFixed(2)),
+    }));
+  return {
+    exportedAtMs,
+    familyId: family?.familyId || null,
+    from: statsReport?.from || statsReport?.today || '',
+    to: statsReport?.to || statsReport?.today || '',
+    days: statsReport?.days || 0,
+    allTime: Boolean(statsReport?.allTime),
+    totalSeconds: statsReport?.totalSeconds || 0,
+    recordedDaysCount: statsReport?.recordedDaysCount || 0,
+    records: sorted,
+    daysList: statsReport?.daysList || [],
+    byCategory: statsReport?.byCategory || {},
+    byDevice: statsReport?.byDevice || {},
+    byPackage: statsReport?.byPackage || {},
   };
 }

@@ -44,7 +44,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -68,6 +68,8 @@ import it.mereu.tempofamiglia.domain.DeviceRolePolicy
 import it.mereu.tempofamiglia.domain.ExtraTimeTarget
 import it.mereu.tempofamiglia.domain.LimitEngine
 import it.mereu.tempofamiglia.domain.PermissionSnapshot
+import it.mereu.tempofamiglia.domain.StatsEngine
+import it.mereu.tempofamiglia.domain.StatsPeriod
 import it.mereu.tempofamiglia.domain.UsageMode
 import it.mereu.tempofamiglia.ui.UiStrings
 import it.mereu.tempofamiglia.ui.components.AppIconImage
@@ -76,9 +78,10 @@ import it.mereu.tempofamiglia.ui.components.ChildAvatar
 import it.mereu.tempofamiglia.ui.components.ElevatedHeroCard
 import it.mereu.tempofamiglia.ui.components.HierarchyRuleBanner
 import it.mereu.tempofamiglia.ui.components.HorizontalUsageBar
+import it.mereu.tempofamiglia.ui.components.InteractiveStatsChart
 import it.mereu.tempofamiglia.ui.components.OutlinedSectionCard
-import it.mereu.tempofamiglia.ui.components.PeriodBarChart
 import it.mereu.tempofamiglia.ui.components.SectionHeader
+import it.mereu.tempofamiglia.ui.components.StatsPeriodSelector
 import it.mereu.tempofamiglia.ui.components.StatusBadge
 import it.mereu.tempofamiglia.ui.components.SurfaceCard
 import it.mereu.tempofamiglia.ui.theme.TempoTheme
@@ -111,16 +114,17 @@ fun TodayScreen(
         LocalStore.currentRomeDayOfWeek(),
         LocalStore.currentRomeMinuteOfDay()
     )
-    var statsRange by remember { mutableIntStateOf(7) }
+    var statsPeriod by remember { mutableStateOf(StatsPeriod.DAYS_7) }
+    var compareEnabled by remember { mutableStateOf(false) }
     val statsReport = remember(
         snapshot.cachedStatsReport,
         snapshot.localRecords,
         snapshot.deltas,
-        statsRange,
+        statsPeriod,
         snapshot.todayDayKey,
         snapshot.activeGroupId
     ) {
-        repo.currentStatsReport(statsRange, snapshot)
+        repo.currentStatsReport(statsPeriod, snapshot)
     }
 
     val topApps = remember(summary.byPackage) {
@@ -872,27 +876,10 @@ fun TodayScreen(
                 }
             }
 
-            SectionHeader(
-                title = stringResource(R.string.today_stats_header),
-                trailing = {
-                    val options = listOf(
-                        7 to stringResource(R.string.common_days_range_7),
-                        30 to stringResource(R.string.common_days_range_30)
-                    )
-                    SingleChoiceSegmentedButtonRow {
-                        options.forEachIndexed { index, (days, label) ->
-                            SegmentedButton(
-                                selected = statsRange == days,
-                                onClick = { statsRange = days },
-                                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
-                                colors = SegmentedButtonDefaults.colors(
-                                    inactiveContainerColor = ext.cardContainer
-                                ),
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-                }
+            SectionHeader(title = stringResource(R.string.today_stats_header))
+            StatsPeriodSelector(
+                selected = statsPeriod,
+                onSelect = { statsPeriod = it }
             )
             if (statsReport.isLocalOnly || snapshot.syncStatus.lastError != null) {
                 Text(
@@ -905,11 +892,59 @@ fun TodayScreen(
                 )
             }
             SurfaceCard {
-                Column(modifier = Modifier.padding(top = 16.dp, start = 16.dp, end = 16.dp)) {
-                    val chartEntries = statsReport.daysList.map { d ->
-                        UiStrings.formatChartDayLabel(context, d.dayKey, statsReport.todayKey) to d.totalSeconds
+                val primaryColor = MaterialTheme.colorScheme.primary
+                val categoryColors = remember(config.categories, primaryColor) {
+                    config.categories.associate { it.id to parseHexColor(it.colorHex, primaryColor) }
+                }
+                val categoryNames = remember(config.categories, statsReport.byCategory) {
+                    buildMap {
+                        statsReport.byCategory.forEach { (id, c) -> put(id, c.name) }
+                        config.categories.forEach { put(it.id, it.name) }
                     }
-                    PeriodBarChart(entries = chartEntries)
+                }
+                val deviceNames = remember(snapshot.devices, statsReport.byDevice, snapshot.deviceId, snapshot.deviceName) {
+                    buildMap {
+                        statsReport.byDevice.forEach { (id, d) -> put(id, d.deviceName) }
+                        snapshot.devices.forEach { put(it.deviceId, it.deviceName) }
+                        put(snapshot.deviceId, snapshot.deviceName)
+                    }
+                }
+                val chartPoints = remember(statsReport) {
+                    StatsEngine.buildChartPoints(
+                        daysList = statsReport.daysList,
+                        previousDailyTotals = statsReport.previousPeriod?.dailyTotals
+                    )
+                }
+                val periodComparison = remember(statsReport) {
+                    statsReport.previousPeriod?.let { prev ->
+                        StatsEngine.computeComparison(
+                            currentSeconds = statsReport.totalSeconds,
+                            previousSeconds = prev.totalSeconds,
+                            previousFromKey = prev.fromKey,
+                            previousToKey = prev.toKey
+                        )
+                    }
+                }
+                Column(modifier = Modifier.padding(top = 16.dp, start = 16.dp, end = 16.dp)) {
+                    InteractiveStatsChart(
+                        points = chartPoints,
+                        todayKey = statsReport.todayKey,
+                        comparison = periodComparison,
+                        compareEnabled = compareEnabled && periodComparison != null,
+                        onCompareToggle = if (periodComparison != null) {
+                            { compareEnabled = it }
+                        } else null,
+                        barColor = primaryColor,
+                        categoryColors = categoryColors,
+                        categoryNames = categoryNames,
+                        deviceNames = deviceNames,
+                        stackedByCategory = true,
+                        showLegend = true,
+                        onOpenDay = { dayKey -> onOpenDetail(StatsDestination.Day(dayKey)) },
+                        onOpenPeriodRange = { fromKey, toKey -> onOpenDetail(StatsDestination.History(fromKey, toKey)) },
+                        onOpenCategory = { catId -> onOpenDetail(StatsDestination.Category(catId)) },
+                        onOpenDevice = { devId -> onOpenDetail(StatsDestination.Device(devId)) }
+                    )
                 }
                 Spacer(Modifier.height(8.dp))
                 val recentDays = statsReport.daysList.reversed().take(7)
@@ -945,6 +980,36 @@ fun TodayScreen(
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                     )
                 }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant
+                )
+                ListItem(
+                    modifier = Modifier.clickable { onOpenDetail(StatsDestination.History()) },
+                    headlineContent = {
+                        Text(
+                            stringResource(R.string.history_open_full_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    },
+                    supportingContent = {
+                        Text(
+                            stringResource(R.string.history_open_full_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowRight,
+                            contentDescription = stringResource(R.string.history_open_full_cd),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                )
             }
 
             OutlinedSectionCard(

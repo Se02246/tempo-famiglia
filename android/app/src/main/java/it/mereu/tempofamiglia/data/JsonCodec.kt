@@ -16,6 +16,7 @@ import it.mereu.tempofamiglia.domain.LimitSliderPolicy
 import it.mereu.tempofamiglia.domain.ManagedGroup
 import it.mereu.tempofamiglia.domain.PackageStatsEntry
 import it.mereu.tempofamiglia.domain.PermissionSnapshot
+import it.mereu.tempofamiglia.domain.PreviousPeriodStats
 import it.mereu.tempofamiglia.domain.RemoteTotals
 import it.mereu.tempofamiglia.domain.StatsReport
 import it.mereu.tempofamiglia.domain.UsageDelta
@@ -433,7 +434,11 @@ object JsonCodec {
 
     fun statsReportToJson(report: StatsReport): JSONObject = JSONObject().apply {
         put("today", report.todayKey)
+        put("from", report.fromKey)
+        put("to", report.toKey)
         put("days", report.days)
+        put("allTime", report.allTime)
+        if (report.earliestDayKey != null) put("earliestDay", report.earliestDayKey) else put("earliestDay", JSONObject.NULL)
         put("isLocalOnly", report.isLocalOnly)
         put("totalSeconds", report.totalSeconds)
         put("daysList", JSONArray().apply {
@@ -482,6 +487,24 @@ object JsonCodec {
                 })
             }
         })
+        put("records", dailyRecordsToJson(report.records))
+        if (report.previousPeriod != null) {
+            val prev = report.previousPeriod
+            put("previousPeriod", JSONObject().apply {
+                put("from", prev.fromKey)
+                put("to", prev.toKey)
+                put("days", prev.days)
+                put("totalSeconds", prev.totalSeconds)
+                put("byCategory", intMapToJson(prev.byCategory))
+                put("byDevice", intMapToJson(prev.byDevice))
+                put("byPackage", intMapToJson(prev.byPackage))
+                put("dailyTotals", JSONArray().apply {
+                    prev.dailyTotals.forEach { put(it) }
+                })
+            })
+        } else {
+            put("previousPeriod", JSONObject.NULL)
+        }
     }
 
     fun statsReportFromJson(obj: JSONObject): StatsReport {
@@ -552,15 +575,48 @@ object JsonCodec {
                 )
             }
         }
+        val today = obj.optString("today", "")
+        val fromKey = obj.optString("from", daysList.firstOrNull()?.dayKey ?: today)
+        val toKey = obj.optString("to", daysList.lastOrNull()?.dayKey ?: today)
+        val earliest = if (obj.has("earliestDay") && !obj.isNull("earliestDay")) {
+            obj.optString("earliestDay", "").ifBlank { null }
+        } else null
+        val records = dailyRecordsFromJson(obj.optJSONArray("records"))
+        val prevObj = obj.optJSONObject("previousPeriod")
+        val previousPeriod = if (prevObj != null) {
+            val dailyArr = prevObj.optJSONArray("dailyTotals") ?: JSONArray()
+            val dailyTotals = buildList {
+                for (i in 0 until dailyArr.length()) {
+                    add(dailyArr.optInt(i, 0))
+                }
+            }
+            PreviousPeriodStats(
+                fromKey = prevObj.optString("from", ""),
+                toKey = prevObj.optString("to", ""),
+                days = prevObj.optInt("days", dailyTotals.size),
+                totalSeconds = prevObj.optInt("totalSeconds", 0),
+                byCategory = intMapFromJson(prevObj.optJSONObject("byCategory")),
+                byDevice = intMapFromJson(prevObj.optJSONObject("byDevice")),
+                byPackage = intMapFromJson(prevObj.optJSONObject("byPackage")),
+                dailyTotals = dailyTotals
+            )
+        } else null
+
         return StatsReport(
-            todayKey = obj.optString("today", ""),
+            todayKey = today,
             days = obj.optInt("days", daysList.size),
             isLocalOnly = obj.optBoolean("isLocalOnly", false),
             totalSeconds = obj.optInt("totalSeconds", 0),
             daysList = daysList,
             byCategory = byCat,
             byDevice = byDev,
-            byPackage = byPkg
+            byPackage = byPkg,
+            fromKey = fromKey,
+            toKey = toKey,
+            allTime = obj.optBoolean("allTime", false),
+            earliestDayKey = earliest,
+            records = records,
+            previousPeriod = previousPeriod
         )
     }
 

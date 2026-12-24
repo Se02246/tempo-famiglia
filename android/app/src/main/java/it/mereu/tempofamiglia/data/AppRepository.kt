@@ -25,6 +25,7 @@ import it.mereu.tempofamiglia.domain.PermissionSnapshot
 import it.mereu.tempofamiglia.domain.PinCrypto
 import it.mereu.tempofamiglia.domain.SeedDefaults
 import it.mereu.tempofamiglia.domain.StatsEngine
+import it.mereu.tempofamiglia.domain.StatsPeriod
 import it.mereu.tempofamiglia.domain.StatsReport
 import it.mereu.tempofamiglia.domain.UrlPolicy
 import it.mereu.tempofamiglia.domain.UsageMode
@@ -485,16 +486,139 @@ class AppRepository private constructor(context: Context) {
         )
     }
 
-    suspend fun refreshStats(days: Int = 30) = withContext(Dispatchers.IO) {
+    fun currentStatsReport(period: StatsPeriod, snapshot: StoreSnapshot = store.state.value): StatsReport {
+        val today = LocalStore.currentRomeDayKey()
+        val cached = snapshot.cachedStatsReport
+        if (snapshot.isPaired && cached != null && cached.daysList.isNotEmpty()) {
+            return StatsEngine.sliceReport(cached, period)
+        }
+        return StatsEngine.buildLocalStatsReport(
+            records = snapshot.localRecords,
+            unsyncedDeltas = snapshot.deltas,
+            config = snapshot.config,
+            deviceId = snapshot.deviceId,
+            deviceName = snapshot.deviceName,
+            todayKey = today,
+            period = period
+        )
+    }
+
+    fun currentStatsReportForRange(
+        fromKey: String,
+        toKey: String,
+        snapshot: StoreSnapshot = store.state.value
+    ): StatsReport {
+        val today = LocalStore.currentRomeDayKey()
+        val cached = snapshot.cachedStatsReport
+        if (snapshot.isPaired && cached != null && cached.daysList.isNotEmpty()) {
+            return StatsEngine.sliceReportByDateRange(cached, fromKey, toKey)
+        }
+        return StatsEngine.buildLocalStatsReportForRange(
+            records = snapshot.localRecords,
+            unsyncedDeltas = snapshot.deltas,
+            config = snapshot.config,
+            deviceId = snapshot.deviceId,
+            deviceName = snapshot.deviceName,
+            todayKey = today,
+            fromKey = fromKey,
+            toKey = toKey
+        )
+    }
+
+    suspend fun refreshStats(
+        days: Int? = null,
+        from: String? = null,
+        to: String? = null,
+        all: Boolean = true
+    ): StatsReport? = withContext(Dispatchers.IO) {
         val snap = store.state.value
         val token = store.getDeviceToken()
-        if (!snap.isPaired || token.isBlank()) return@withContext
-        when (val r = syncClient.fetchStats(snap.serverUrl, token, days.coerceIn(7, 90))) {
+        if (!snap.isPaired || token.isBlank()) return@withContext null
+        when (val r = syncClient.fetchStats(snap.serverUrl, token, days = days, from = from, to = to, all = all)) {
             is ApiResult.Ok -> {
-                lastStatsFetchMs = System.currentTimeMillis()
-                store.saveCachedStats(r.data)
+                if (all) {
+                    lastStatsFetchMs = System.currentTimeMillis()
+                    store.saveCachedStats(r.data)
+                }
+                r.data
             }
-            is ApiResult.Err -> { /* mantiene ultimi dati noti */ }
+            is ApiResult.Err -> null
+        }
+    }
+
+    suspend fun exportHistory(
+        format: String,
+        fromKey: String? = null,
+        toKey: String? = null,
+        categoryIdFilter: String? = null,
+        deviceIdFilter: String? = null
+    ): Pair<String, Boolean> = withContext(Dispatchers.IO) {
+        val snap = store.state.value
+        val token = store.getDeviceToken()
+        val isUnfiltered = categoryIdFilter == null && deviceIdFilter == null
+        val isAll = fromKey.isNullOrBlank() || toKey.isNullOrBlank()
+
+        if (snap.isPaired && token.isNotBlank() && isUnfiltered) {
+            val remote = syncClient.exportStats(
+                baseUrl = snap.serverUrl,
+                token = token,
+                format = format,
+                from = fromKey,
+                to = toKey,
+                all = isAll
+            )
+            if (remote is ApiResult.Ok) {
+                return@withContext remote.data to true
+            }
+        }
+
+        val baseReport = if (isAll) {
+            currentStatsReport(StatsPeriod.ALL, snap)
+        } else {
+            currentStatsReportForRange(fromKey!!, toKey!!, snap)
+        }
+        val filtered = StatsEngine.filterReport(baseReport, categoryIdFilter, deviceIdFilter)
+        val catResolver: (String) -> String = { catId ->
+            snap.config.categories.firstOrNull { it.id == catId }?.name
+                ?: filtered.byCategory[catId]?.name
+                ?: catId
+        }
+        val devResolver: (String) -> String = { devId ->
+            filtered.byDevice[devId]?.deviceName
+                ?: snap.devices.firstOrNull { it.deviceId == devId }?.deviceName
+                ?: if (devId == snap.deviceId) snap.deviceName else devId
+        }
+        val appResolver: (String) -> String = { pkg -> getAppLabel(pkg) }
+        val payload = if (format.equals("csv", ignoreCase = true)) {
+            StatsEngine.exportToCsv(filtered, catResolver, devResolver, appResolver)
+        } else {
+            StatsEngine.exportToJson(filtered, System.currentTimeMillis(), catResolver, devResolver, appResolver)
+        }
+        payload to false
+    }
+
+    suspend fun deleteHistory(fromKey: String? = null, toKey: String? = null): String? = withContext(Dispatchers.IO) {
+        val snap = store.state.value
+        val token = store.getDeviceToken()
+        store.clearHistoryLocal(fromKey, toKey)
+        if (fromKey.isNullOrBlank() || toKey.isNullOrBlank() || LocalStore.currentRomeDayKey() in fromKey..toKey) {
+            mutateConfig { cfg, now, dev ->
+                ConfigMutations.clearTodayAdjustments(cfg, LocalStore.currentRomeDayKey(), now, dev)
+            }
+        }
+        TempoWidgetProvider.refreshAll(appContext)
+        if (snap.isPaired && token.isNotBlank()) {
+            when (val r = syncClient.deleteStatsHistory(snap.serverUrl, token, fromKey, toKey)) {
+                is ApiResult.Ok -> {
+                    r.data.totals?.let { store.saveRemoteTotals(it) }
+                    lastStatsFetchMs = 0L
+                    refreshStats(all = true)
+                    null
+                }
+                is ApiResult.Err -> appContext.getString(R.string.history_delete_err_offline, r.message)
+            }
+        } else {
+            null
         }
     }
 
@@ -657,10 +781,10 @@ class AppRepository private constructor(context: Context) {
         if (!stillSameGroup()) return false
 
         return if (lastError == null) {
-            // Aggiorna report statistiche esteso (30g) ogni ~2 min
+            // Aggiorna report statistiche completo permanente ogni ~2 min
             val nowMs = System.currentTimeMillis()
             if (nowMs - lastStatsFetchMs >= 120_000L) {
-                when (val sr = syncClient.fetchStats(snap.serverUrl, token, 30)) {
+                when (val sr = syncClient.fetchStats(snap.serverUrl, token, all = true)) {
                     is ApiResult.Ok -> {
                         if (!stillSameGroup()) return false
                         lastStatsFetchMs = nowMs
@@ -729,7 +853,7 @@ class AppRepository private constructor(context: Context) {
     }
 
     companion object {
-        const val APP_VERSION = "1.20"
+        const val APP_VERSION = "1.21"
 
         @Volatile
         private var instance: AppRepository? = null

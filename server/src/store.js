@@ -4,7 +4,7 @@ import path from 'node:path';
 
 const STATE_FILE = 'state.json';
 const SEEN_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
-export const STATS_RETENTION_DAYS = 90;
+export const STATS_RETENTION_DAYS = null;
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(String(token), 'utf8').digest('hex');
@@ -204,9 +204,53 @@ export function createDefaultConfig(nowMs = Date.now(), deviceId = 'seed') {
   };
 }
 
+function resolveCategoryForMigration(config, packageName) {
+  const cats = Array.isArray(config?.categories) ? config.categories : [];
+  const explicit = cats.find((c) => c && Array.isArray(c.packages) && c.packages.includes(packageName));
+  if (explicit) return explicit.id;
+  const exempt = Array.isArray(config?.exemptPackages) && config.exemptPackages.includes(packageName);
+  if (!exempt && config?.defaultCategoryId) {
+    const defCat = cats.find((c) => c && c.id === config.defaultCategoryId && c.enabled);
+    if (defCat) return defCat.id;
+  }
+  return null;
+}
+
+export function migrateFamilyHistory(family) {
+  if (!family || !family.usageByDay || typeof family.usageByDay !== 'object') return false;
+  let changed = false;
+  for (const bucket of Object.values(family.usageByDay)) {
+    if (!bucket || typeof bucket !== 'object') continue;
+    const legacy = bucket.byDevicePackage;
+    if (!legacy || typeof legacy !== 'object') continue;
+    for (const [devId, pkgMap] of Object.entries(legacy)) {
+      if (!pkgMap || typeof pkgMap !== 'object') continue;
+      for (const [pkg, rawSecs] of Object.entries(pkgMap)) {
+        const secs = Number.isFinite(rawSecs) && rawSecs > 0 ? Math.round(rawSecs) : 0;
+        if (secs <= 0) continue;
+        const existing = bucket.byDevicePackageCategory?.[devId]?.[pkg];
+        if (existing && typeof existing === 'object' && Object.keys(existing).length > 0) {
+          continue;
+        }
+        const catId = resolveCategoryForMigration(family.config, pkg);
+        const catKey = catId || '__none__';
+        if (!bucket.byDevicePackageCategory || typeof bucket.byDevicePackageCategory !== 'object') {
+          bucket.byDevicePackageCategory = {};
+        }
+        if (!bucket.byDevicePackageCategory[devId] || typeof bucket.byDevicePackageCategory[devId] !== 'object') {
+          bucket.byDevicePackageCategory[devId] = {};
+        }
+        bucket.byDevicePackageCategory[devId][pkg] = { [catKey]: secs };
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
 function emptyState() {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     families: {},
     authCodes: {},
   };
@@ -238,7 +282,18 @@ export class JsonStore {
     if (!parsed.authCodes || typeof parsed.authCodes !== 'object') {
       parsed.authCodes = {};
     }
+    let migrated = false;
+    for (const family of Object.values(parsed.families)) {
+      if (migrateFamilyHistory(family)) {
+        migrated = true;
+      }
+    }
+    const prevVersion = Number(parsed.schemaVersion || 0);
     this.state = parsed;
+    if (migrated || prevVersion < 3) {
+      this.state.schemaVersion = 3;
+      this.save();
+    }
   }
 
   save() {
@@ -265,21 +320,7 @@ export class JsonStore {
         }
       }
     }
-    let cutoffDayKey = null;
-    if (todayKey && /^\d{4}-\d{2}-\d{2}$/.test(todayKey)) {
-      const [y, m, d] = todayKey.split('-').map(Number);
-      const cut = new Date(Date.UTC(y, m - 1, d - (STATS_RETENTION_DAYS - 1)));
-      cutoffDayKey = `${String(cut.getUTCFullYear()).padStart(4, '0')}-${String(cut.getUTCMonth() + 1).padStart(2, '0')}-${String(cut.getUTCDate()).padStart(2, '0')}`;
-    }
     for (const family of Object.values(this.state.families)) {
-      if (cutoffDayKey && family.usageByDay && typeof family.usageByDay === 'object') {
-        for (const day of Object.keys(family.usageByDay)) {
-          if (day < cutoffDayKey) {
-            delete family.usageByDay[day];
-            changed = true;
-          }
-        }
-      }
       if (family.pairingCodes) {
         for (const [code, entry] of Object.entries(family.pairingCodes)) {
           if (entry.used || entry.expiresAtMs + 60_000 < nowMs) {

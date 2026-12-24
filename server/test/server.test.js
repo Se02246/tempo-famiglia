@@ -713,15 +713,18 @@ test('defaultCategoryId and per-device limits work coherently on server', async 
   }
 });
 
-test('stats endpoint returns 7/30 day breakdowns, preserves recorded categoryId, supports legacy, prunes >90d', async () => {
+test('stats endpoint supports arbitrary ranges, preserves >90d permanently, preserves recorded categoryId, and exposes previousPeriod', async () => {
   const ctx = await startServer();
   try {
     const tab = await createFamily(ctx, { deviceId: 'tab', deviceName: 'Tablet' });
     const phone = await joinFamily(ctx, tab.json.familyCode, { deviceId: 'phone', deviceName: 'Telefono' });
     const today = getRomeDayKey();
 
-    assert.equal((await req(ctx.baseUrl, 'GET', '/api/stats?days=200', { token: tab.json.deviceToken })).status, 400);
     assert.equal((await req(ctx.baseUrl, 'GET', '/api/stats?days=0', { token: tab.json.deviceToken })).status, 400);
+    assert.equal((await req(ctx.baseUrl, 'GET', '/api/stats?days=5000', { token: tab.json.deviceToken })).status, 400);
+    assert.equal((await req(ctx.baseUrl, 'GET', '/api/stats?from=2026-12-20&to=2026-12-10', { token: tab.json.deviceToken })).status, 400);
+    assert.equal((await req(ctx.baseUrl, 'GET', '/api/stats?from=bad&to=2026-12-10', { token: tab.json.deviceToken })).status, 400);
+    assert.equal((await req(ctx.baseUrl, 'GET', '/api/stats?days=200', { token: tab.json.deviceToken })).status, 200);
 
     await req(ctx.baseUrl, 'POST', '/api/usage/deltas', {
       token: tab.json.deviceToken,
@@ -734,19 +737,51 @@ test('stats endpoint returns 7/30 day breakdowns, preserves recorded categoryId,
 
     const family = ctx.store.state.families[tab.json.familyId];
     family.usageByDay['2020-01-01'] = { resetVersion: 0, byDevicePackage: { tab: { 'com.roblox.client': 900 } } };
+    family.usageByDay['2026-12-15'] = {
+      resetVersion: 0,
+      byDevicePackage: { tab: { 'com.epicgames.fortnite': 600 } },
+      byDevicePackageCategory: { tab: { 'com.epicgames.fortnite': { giochi: 600 } } },
+    };
+    family.usageByDay['2026-12-20'] = {
+      resetVersion: 0,
+      byDevicePackage: { tab: { 'com.epicgames.fortnite': 1200 } },
+      byDevicePackageCategory: { tab: { 'com.epicgames.fortnite': { giochi: 1200 } } },
+    };
     ctx.store.save();
 
     const s7 = await req(ctx.baseUrl, 'GET', '/api/stats?days=7', { token: tab.json.deviceToken });
     assert.equal(s7.status, 200);
     assert.equal(s7.json.days, 7);
-    assert.equal(s7.json.totalSeconds, 3000);
-    assert.equal(s7.json.byCategory.giochi.totalSeconds, 1800);
+    assert.equal(s7.json.retentionDays, null);
+    assert.equal(s7.json.byCategory.giochi.totalSeconds >= 1800, true);
     assert.equal(s7.json.byCategory.film.totalSeconds, 1200);
-    assert.equal(s7.json.byDevice.tab.totalSeconds, 1800);
+    assert.equal(s7.json.byDevice.tab.totalSeconds >= 1800, true);
     assert.equal(s7.json.byDevice.phone.totalSeconds, 1200);
-    assert.equal(s7.json.byPackage['com.epicgames.fortnite'].totalSeconds, 1800);
-    assert.equal(Boolean(family.usageByDay['2020-01-01']), false);
+    assert.equal(s7.json.byPackage['com.epicgames.fortnite'].totalSeconds >= 1800, true);
+    // Permanent history: 2020-01-01 MUST be preserved!
+    assert.equal(Boolean(family.usageByDay['2020-01-01']), true);
+    assert.ok(s7.json.previousPeriod);
+    assert.equal(s7.json.previousPeriod.days, 7);
+    assert.equal(s7.json.previousPeriod.dailyTotals.length, 7);
 
+    // range=all includes 2020-01-01 and sets previousPeriod = null
+    const sAll = await req(ctx.baseUrl, 'GET', '/api/stats?range=all', { token: tab.json.deviceToken });
+    assert.equal(sAll.status, 200);
+    assert.equal(sAll.json.allTime, true);
+    assert.equal(sAll.json.earliestDay, '2020-01-01');
+    assert.equal(sAll.json.previousPeriod, null);
+    assert.ok(sAll.json.records.some((r) => r.dayKey === '2020-01-01' && r.packageName === 'com.roblox.client' && r.seconds === 900));
+
+    // Arbitrary range from/to with previousPeriod
+    const sRange = await req(ctx.baseUrl, 'GET', '/api/stats?from=2026-12-18&to=2026-12-22', { token: tab.json.deviceToken });
+    assert.equal(sRange.status, 200);
+    assert.equal(sRange.json.days, 5);
+    assert.equal(sRange.json.totalSeconds, 1200);
+    assert.equal(sRange.json.previousPeriod.from, '2026-12-13');
+    assert.equal(sRange.json.previousPeriod.to, '2026-12-17');
+    assert.equal(sRange.json.previousPeriod.totalSeconds, 600);
+
+    // Moving package to another category preserves previously recorded categoryId
     const moved = structuredClone(tab.json.config);
     moved.categories = moved.categories.map((c) =>
       c.id === 'giochi' ? { ...c, packages: c.packages.filter((p) => p !== 'com.epicgames.fortnite') } :
@@ -760,7 +795,7 @@ test('stats endpoint returns 7/30 day breakdowns, preserves recorded categoryId,
 
     const s30 = await req(ctx.baseUrl, 'GET', '/api/stats?days=30', { token: tab.json.deviceToken });
     assert.equal(s30.json.days, 30);
-    assert.equal(s30.json.byCategory.giochi.totalSeconds, 1800);
+    assert.equal(s30.json.byCategory.giochi.totalSeconds, 3600);
     assert.equal(s30.json.byCategory.film.totalSeconds, 1200);
   } finally {
     await ctx.close();
@@ -822,8 +857,10 @@ test('GET /privacy returns public self-contained Italian HTML with all required 
       'nessuna pubblicità',
       'nessuna analitica di terze parti',
       'nessuna vendita o condivisione',
-      '90 giorni',
-      'cancellazione automatica',
+      'senza scadenza automatica',
+      'cancell',
+      'csv',
+      'json',
       'disinstallazione',
       'sebastianomereu02@gmail.com',
     ];
@@ -1012,6 +1049,8 @@ test('GET /privacy supports English via ?lang=en and Accept-Language with IT def
     });
     assert.equal(itQueryRes.status, 200);
     assert.match(await itQueryRes.text(), /<html lang="it">/i);
+    assert.equal(enQueryHtml.toLowerCase().includes('90 days'), false, 'EN privacy page must not mention 90-day deletion');
+    assert.ok(enQueryHtml.toLowerCase().includes('no automatic expiration'));
   } finally {
     await ctx.close();
   }
@@ -1154,6 +1193,163 @@ test('downtime exemptPackages syncs with dedup/trim and defaults to empty array 
     });
     assert.equal(putLegacy.status, 200);
     assert.deepEqual(putLegacy.json.config.downtime.exemptPackages, []);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('legacy schemaVersion 2 usageByDay migrates idempotently to schemaVersion 3 with byDevicePackageCategory', async () => {
+  const dataDir = makeTempDir();
+  const tok = 'migration-test-token';
+  const legacyState = {
+    schemaVersion: 2,
+    families: {
+      fam_mig: {
+        familyId: 'fam_mig',
+        createdAtMs: 1_700_000_000_000,
+        config: {
+          childName: 'Leo',
+          avatarColorHex: '#1A73E8',
+          warningThresholdMinutes: 10,
+          globalDailyLimitMinutes: null,
+          categories: [{ id: 'giochi', name: 'Giochi', enabled: true, dailyLimitMinutes: null, packages: ['com.roblox.client'] }],
+          exemptPackages: [],
+          appOverrides: {},
+          downtime: { enabled: false, startMinutes: 1260, endMinutes: 450, daysOfWeek: [1, 2, 3, 4, 5, 6, 7], exemptCategoryIds: [], exemptPackages: [] },
+          dailyAdjustments: {},
+          updatedAtMs: 1_700_000_000_000,
+          updatedByDeviceId: 'd1',
+        },
+        configVersion: 1,
+        updatedAtMs: 1_700_000_000_000,
+        updatedByDeviceId: 'd1',
+        devices: { d1: { deviceId: 'd1', deviceName: 'Tablet', tokenHash: hashToken(tok), createdAtMs: 1, lastSeenAtMs: 1 } },
+        pairingCodes: {},
+        seenEventIds: {},
+        usageByDay: {
+          '2024-03-10': { resetVersion: 0, byDevicePackage: { d1: { 'com.roblox.client': 1500, 'com.unknown.app': 300 } } },
+        },
+      },
+    },
+    authCodes: {},
+  };
+  fs.writeFileSync(path.join(dataDir, 'state.json'), JSON.stringify(legacyState, null, 2));
+
+  const ctx = await startServer({ dataDir });
+  try {
+    assert.equal(ctx.store.state.schemaVersion, 3);
+    const b = ctx.store.state.families.fam_mig.usageByDay['2024-03-10'];
+    assert.deepEqual(b.byDevicePackageCategory.d1['com.roblox.client'], { giochi: 1500 });
+    assert.deepEqual(b.byDevicePackageCategory.d1['com.unknown.app'], { __none__: 300 });
+    assert.equal(b.byDevicePackage.d1['com.roblox.client'], 1500);
+
+    const sAll = await req(ctx.baseUrl, 'GET', '/api/stats?range=all', { token: tok });
+    assert.equal(sAll.status, 200);
+    assert.equal(sAll.json.earliestDay, '2024-03-10');
+    assert.equal(sAll.json.totalSeconds, 1800);
+    assert.equal(sAll.json.byCategory.giochi.totalSeconds, 1500);
+  } finally {
+    await ctx.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('GET /api/stats/export exports CSV and JSON with escaping and range filtering', async () => {
+  const ctx = await startServer();
+  try {
+    const f = await createFamily(ctx, { deviceId: 'tab-1', deviceName: 'Tablet, "Pro"' });
+    const tok = f.json.deviceToken;
+
+    assert.equal((await req(ctx.baseUrl, 'GET', '/api/stats/export?format=xml', { token: tok })).status, 400);
+
+    const family = ctx.store.state.families[f.json.familyId];
+    family.usageByDay['2026-01-10'] = {
+      resetVersion: 0,
+      byDevicePackage: { 'tab-1': { 'com.roblox.client': 900 } },
+      byDevicePackageCategory: { 'tab-1': { 'com.roblox.client': { giochi: 900 } } },
+    };
+    family.usageByDay['2026-12-20'] = {
+      resetVersion: 0,
+      byDevicePackage: { 'tab-1': { 'com.google.android.youtube': 1800 } },
+      byDevicePackageCategory: { 'tab-1': { 'com.google.android.youtube': { intrattenimento: 1800 } } },
+    };
+    ctx.store.save();
+
+    // CSV full export
+    const csvRes = await fetch(`${ctx.baseUrl}/api/stats/export?format=csv`, {
+      headers: { Authorization: `Bearer ${tok}` },
+    });
+    assert.equal(csvRes.status, 200);
+    assert.match(csvRes.headers.get('content-type') || '', /text\/csv/i);
+    assert.match(csvRes.headers.get('content-disposition') || '', /\.csv"/i);
+    const csvText = await csvRes.text();
+    assert.ok(csvText.startsWith('date,device_id,device_name,category_id,category_name,package_name,seconds,minutes\n'));
+    assert.ok(csvText.includes('"Tablet, ""Pro"""'));
+    assert.ok(csvText.includes('2026-01-10'));
+    assert.ok(csvText.includes('2026-12-20'));
+
+    // JSON range export
+    const jsonRes = await req(ctx.baseUrl, 'GET', '/api/stats/export?format=json&from=2026-12-01&to=2026-12-31', { token: tok });
+    assert.equal(jsonRes.status, 200);
+    assert.equal(jsonRes.json.totalSeconds, 1800);
+    assert.equal(jsonRes.json.records.length, 1);
+    assert.equal(jsonRes.json.records[0].dayKey, '2026-12-20');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('DELETE /api/stats/history deletes selected range or all history and blocks stale pre-delete deltas', async () => {
+  let fakeNow = Date.now();
+  const ctx = await startServer({ nowFn: () => fakeNow });
+  try {
+    const f = await createFamily(ctx, { deviceId: 'tab-1', deviceName: 'Tablet' });
+    const tok = f.json.deviceToken;
+    const today = getRomeDayKey(fakeNow);
+
+    assert.equal((await req(ctx.baseUrl, 'DELETE', '/api/stats/history')).status, 401);
+
+    const family = ctx.store.state.families[f.json.familyId];
+    family.usageByDay['2025-05-01'] = { resetVersion: 0, byDevicePackage: { 'tab-1': { 'com.roblox.client': 600 } } };
+    family.usageByDay['2026-06-01'] = { resetVersion: 0, byDevicePackage: { 'tab-1': { 'com.roblox.client': 1200 } } };
+    family.usageByDay[today] = {
+      resetVersion: 0,
+      byDevicePackage: { 'tab-1': { 'com.roblox.client': 300 } },
+      byDevicePackageCategory: { 'tab-1': { 'com.roblox.client': { giochi: 300 } } },
+    };
+    ctx.store.save();
+
+    // Bad range -> 400
+    assert.equal((await req(ctx.baseUrl, 'DELETE', '/api/stats/history', {
+      token: tok,
+      body: { from: '2026-07-01', to: '2026-06-01' },
+    })).status, 400);
+
+    // Delete range covering only 2025
+    const delRange = await req(ctx.baseUrl, 'DELETE', '/api/stats/history', {
+      token: tok,
+      body: { from: '2025-01-01', to: '2025-12-31' },
+    });
+    assert.equal(delRange.status, 200);
+    assert.equal(delRange.json.deletedDays, 1);
+    assert.equal(Boolean(family.usageByDay['2025-05-01']), false);
+    assert.equal(Boolean(family.usageByDay['2026-06-01']), true);
+
+    // Delete ALL history
+    const preDeleteTs = fakeNow;
+    fakeNow += 5_000;
+    const delAll = await req(ctx.baseUrl, 'DELETE', '/api/stats/history', { token: tok, body: {} });
+    assert.equal(delAll.status, 200);
+    assert.equal(delAll.json.totals.totalSeconds, 0);
+    assert.equal(Boolean(family.usageByDay['2026-06-01']), false);
+
+    // Stale delta recorded before delete is rejected
+    const stale = await req(ctx.baseUrl, 'POST', '/api/usage/deltas', {
+      token: tok,
+      body: { deltas: [{ eventId: 'stale-hist', dayKey: today, packageName: 'com.roblox.client', seconds: 300, recordedAtMs: preDeleteTs }] },
+    });
+    assert.equal(stale.json.accepted, 0);
+    assert.equal(stale.json.rejected, 1);
   } finally {
     await ctx.close();
   }

@@ -165,9 +165,25 @@ class LocalStore(context: Context) {
         val remote = if (activeGroup != null) loadRemoteTotalsFromFile(groupFile(activeGroup.id, "remote_cache.json")) ?: rootRemote else rootRemote
         val history = if (activeGroup != null) loadHistoryFromFile(groupFile(activeGroup.id, "history.json")).ifEmpty { rootHistory } else rootHistory
         val today = currentRomeDayKey()
-        val localRecords = StatsEngine.pruneRecords(loadLocalRecords(), today)
+        var localRecords = StatsEngine.normalizeRecords(loadLocalRecords())
         val cachedStats = if (activeGroup != null) loadCachedStatsFromFile(groupFile(activeGroup.id, "stats_cache.json")) ?: rootCachedStats else rootCachedStats
         val devices = if (activeGroup != null) loadDevicesFromFile(groupFile(activeGroup.id, "devices_cache.json")) else emptyList()
+
+        // Migrazione una-tantum storico permanente: incorpora eventuali delta legacy negli aggregati locali
+        if (!prefs.getBoolean(KEY_PERMANENT_HISTORY_MIGRATION_V1_DONE, false)) {
+            val effDevId = activeGroup?.deviceId?.ifBlank { deviceId } ?: deviceId
+            val migratedRecords = StatsEngine.migrateLegacyDataToRecords(
+                existingRecords = localRecords,
+                legacyDeltas = deltas,
+                config = config,
+                deviceId = effDevId
+            )
+            if (migratedRecords != localRecords) {
+                localRecords = migratedRecords
+                writeAtomic(statsAggFile, JsonCodec.dailyRecordsToJson(localRecords).toString())
+            }
+            prefs.edit().putBoolean(KEY_PERMANENT_HISTORY_MIGRATION_V1_DONE, true).apply()
+        }
 
         // Migrazione una-tantum voci seed fantasma per installazioni esistenti
         if (deviceRole != DeviceRole.PARENT &&
@@ -853,6 +869,98 @@ class LocalStore(context: Context) {
         }
     }
 
+    fun clearHistoryLocal(fromDay: String? = null, toDay: String? = null) {
+        synchronized(lock) {
+            val cur = _state.value
+            val today = currentRomeDayKey()
+            val nowMs = System.currentTimeMillis()
+            val activeId = groupRegistry.activeGroupId
+
+            if (fromDay.isNullOrBlank() || toDay.isNullOrBlank()) {
+                val emptyRemote = RemoteTotals(
+                    dayKey = today,
+                    resetVersion = (cur.remoteTotals?.resetVersion ?: 0) + 1,
+                    resetAtMs = nowMs
+                )
+                writeAtomic(statsAggFile, JsonCodec.dailyRecordsToJson(emptyList()).toString())
+                writeAtomic(historyFile, JsonCodec.historyToJson(emptyList()).toString())
+                writeAtomic(ledgerFile, JsonCodec.deltasToJson(emptyList()).toString())
+                writeAtomic(remoteFile, JsonCodec.remoteTotalsToJson(emptyRemote).toString())
+                runCatching { statsCacheFile.delete() }
+                if (activeId != null) {
+                    runCatching { groupFile(activeId, "stats_cache.json").delete() }
+                    writeAtomic(groupFile(activeId, "history.json"), JsonCodec.historyToJson(emptyList()).toString())
+                    writeAtomic(groupFile(activeId, "remote_cache.json"), JsonCodec.remoteTotalsToJson(emptyRemote).toString())
+                }
+                _state.value = cur.copy(
+                    deltas = emptyList(),
+                    localRecords = emptyList(),
+                    history7Days = emptyList(),
+                    cachedStatsReport = null,
+                    remoteTotals = emptyRemote,
+                    todayDayKey = today
+                )
+            } else {
+                val nextRecords = cur.localRecords.filterNot { it.dayKey in fromDay..toDay }
+                val nextHistory = cur.history7Days.filterNot { it.dayKey in fromDay..toDay }
+                val nextDeltas = cur.deltas.filterNot { it.dayKey in fromDay..toDay }
+                val nextRemote = if (today in fromDay..toDay) {
+                    RemoteTotals(
+                        dayKey = today,
+                        resetVersion = (cur.remoteTotals?.resetVersion ?: 0) + 1,
+                        resetAtMs = nowMs
+                    )
+                } else {
+                    cur.remoteTotals
+                }
+                val nextCached = cur.cachedStatsReport?.let { prev ->
+                    val remainingRecords = prev.records.filterNot { it.dayKey in fromDay..toDay }
+                    val remainingDays = prev.daysList.map { d ->
+                        if (d.dayKey in fromDay..toDay) d.copy(totalSeconds = 0, byCategory = emptyMap(), byDevice = emptyMap(), byPackage = emptyMap()) else d
+                    }
+                    if (remainingRecords.isEmpty()) null else prev.copy(
+                        daysList = remainingDays,
+                        records = remainingRecords,
+                        totalSeconds = remainingRecords.sumOf { it.seconds },
+                        earliestDayKey = remainingRecords.minOfOrNull { it.dayKey },
+                        previousPeriod = null
+                    )
+                }
+
+                writeAtomic(statsAggFile, JsonCodec.dailyRecordsToJson(nextRecords).toString())
+                writeAtomic(historyFile, JsonCodec.historyToJson(nextHistory).toString())
+                writeAtomic(ledgerFile, JsonCodec.deltasToJson(nextDeltas).toString())
+                if (nextRemote != null) {
+                    writeAtomic(remoteFile, JsonCodec.remoteTotalsToJson(nextRemote).toString())
+                }
+                if (nextCached != null) {
+                    writeAtomic(statsCacheFile, JsonCodec.statsReportToJson(nextCached).toString())
+                } else {
+                    runCatching { statsCacheFile.delete() }
+                }
+                if (activeId != null) {
+                    writeAtomic(groupFile(activeId, "history.json"), JsonCodec.historyToJson(nextHistory).toString())
+                    if (nextRemote != null) {
+                        writeAtomic(groupFile(activeId, "remote_cache.json"), JsonCodec.remoteTotalsToJson(nextRemote).toString())
+                    }
+                    if (nextCached != null) {
+                        writeAtomic(groupFile(activeId, "stats_cache.json"), JsonCodec.statsReportToJson(nextCached).toString())
+                    } else {
+                        runCatching { groupFile(activeId, "stats_cache.json").delete() }
+                    }
+                }
+                _state.value = cur.copy(
+                    deltas = nextDeltas,
+                    localRecords = nextRecords,
+                    history7Days = nextHistory,
+                    cachedStatsReport = nextCached,
+                    remoteTotals = nextRemote,
+                    todayDayKey = today
+                )
+            }
+        }
+    }
+
     fun saveCachedStats(report: StatsReport) {
         synchronized(lock) {
             val json = JsonCodec.statsReportToJson(report).toString()
@@ -1099,6 +1207,7 @@ class LocalStore(context: Context) {
         private const val KEY_LAST_CONFIG_PUSH_MS = "last_config_push_ms"
         private const val KEY_WARNED_SET = "warned_categories"
         private const val KEY_GHOST_SEED_MIGRATION_V1_DONE = "ghost_seed_migration_v1_done"
+        private const val KEY_PERMANENT_HISTORY_MIGRATION_V1_DONE = "permanent_history_migration_v1_done"
         private const val KEY_DISMISSED_SEED_PACKAGES = "dismissed_seed_packages"
 
         fun currentRomeDayKey(nowMs: Long = System.currentTimeMillis()): String =

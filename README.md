@@ -88,7 +88,7 @@ Tutto è modificabile nell'app (dietro PIN, se impostato), niente è fisso nel c
 - **Limite giornaliero totale** su tutti i dispositivi e **limite per singolo dispositivo**.
 - **Orario di riposo** con giorni e categorie esentate.
 - **Tempo extra** per oggi (+15, +30 o personalizzato), anche dalla schermata di blocco.
-- **Statistiche** di oggi e storico fino a 90 giorni, per categoria, dispositivo, giorno e app.
+- **Statistiche interattive e storico permanente** (7, 30, 90 giorni e tutto): grafici leggibili con tocco/scrub, confronto con periodo precedente, ricerca per periodo, esportazione CSV/JSON e cancellazione manuale dietro PIN.
 - **Widget** nella schermata iniziale con il tempo residuo per categoria.
 - **Lingua italiano e inglese** automatica in base alle impostazioni del dispositivo (e pagina `/privacy` bilingue con `?lang=en` / `Accept-Language`).
 
@@ -99,7 +99,7 @@ Tutto è modificabile nell'app (dietro PIN, se impostato), niente è fisso nel c
 - Comunicazione solo HTTPS; codici gruppo e token cifrati con Android Keystore (separati per gruppo) e salvati come hash sul server.
 - PIN con protezione anti brute-force; recupero PIN tramite codice gruppo.
 - Nessun AccessibilityService, nessun Device Admin: solo i permessi elencati sopra (e solo sui dispositivi controllati).
-- Storico conservato 90 giorni, poi cancellato automaticamente.
+- Storico permanente degli aggregati giornalieri (pochi KB/giorno per categoria, dispositivo e app): resta sul **tuo** server e localmente finché non lo cancelli dall'app dietro PIN; esportabile in CSV/JSON.
 
 ## Limiti da conoscere
 

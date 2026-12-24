@@ -61,6 +61,12 @@ data class ConfigSyncResponse(
     val configVersion: Int
 )
 
+data class DeleteHistoryResponse(
+    val deletedDays: Int,
+    val remainingDays: Int,
+    val totals: RemoteTotals? = null
+)
+
 class SyncClient {
 
     private fun normalizeBaseUrl(raw: String): String = UrlPolicy.normalizeServerUrl(raw)
@@ -218,11 +224,114 @@ class SyncClient {
         }
     }
 
-    fun fetchStats(baseUrl: String, token: String, days: Int = 30): ApiResult<StatsReport> =
-        when (val r = request(baseUrl, "GET", "/api/stats?days=$days", token = token)) {
+    private fun requestText(
+        baseUrl: String,
+        method: String,
+        path: String,
+        token: String? = null,
+        accept: String = "*/*",
+        timeoutMs: Int = 15_000
+    ): ApiResult<String> {
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        val validationError = UrlPolicy.validateServerUrl(cleanBase)
+        if (validationError != null) {
+            return ApiResult.Err(0, validationError)
+        }
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL("$cleanBase$path")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                useCaches = false
+                setRequestProperty("Accept", accept)
+                if (!token.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = if (stream != null) {
+                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+            } else {
+                ""
+            }
+            if (code in 200..299) {
+                ApiResult.Ok(text)
+            } else {
+                val json = runCatching { JSONObject(text) }.getOrNull()
+                val msg = json?.optString("error")?.ifBlank { null } ?: "Errore HTTP $code"
+                ApiResult.Err(code, msg, json)
+            }
+        } catch (t: Throwable) {
+            ApiResult.Err(-1, t.message ?: t.javaClass.simpleName)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    fun fetchStats(
+        baseUrl: String,
+        token: String,
+        days: Int? = null,
+        from: String? = null,
+        to: String? = null,
+        all: Boolean = false
+    ): ApiResult<StatsReport> {
+        val query = when {
+            all -> "range=all"
+            !from.isNullOrBlank() && !to.isNullOrBlank() -> "from=$from&to=$to"
+            days != null -> "days=$days"
+            else -> "days=30"
+        }
+        return when (val r = request(baseUrl, "GET", "/api/stats?$query", token = token, timeoutMs = 15_000)) {
             is ApiResult.Ok -> ApiResult.Ok(JsonCodec.statsReportFromJson(r.data))
             is ApiResult.Err -> r
         }
+    }
+
+    fun exportStats(
+        baseUrl: String,
+        token: String,
+        format: String,
+        from: String? = null,
+        to: String? = null,
+        all: Boolean = true
+    ): ApiResult<String> {
+        val fmt = if (format.equals("csv", ignoreCase = true)) "csv" else "json"
+        val rangeQuery = when {
+            !from.isNullOrBlank() && !to.isNullOrBlank() -> "&from=$from&to=$to"
+            all -> "&range=all"
+            else -> ""
+        }
+        val accept = if (fmt == "csv") "text/csv" else "application/json"
+        return requestText(baseUrl, "GET", "/api/stats/export?format=$fmt$rangeQuery", token = token, accept = accept)
+    }
+
+    fun deleteStatsHistory(
+        baseUrl: String,
+        token: String,
+        from: String? = null,
+        to: String? = null
+    ): ApiResult<DeleteHistoryResponse> {
+        val body = JSONObject().apply {
+            if (!from.isNullOrBlank() && !to.isNullOrBlank()) {
+                put("from", from)
+                put("to", to)
+            }
+        }
+        return when (val r = request(baseUrl, "DELETE", "/api/stats/history", token = token, body = body, timeoutMs = 15_000)) {
+            is ApiResult.Ok -> ApiResult.Ok(
+                DeleteHistoryResponse(
+                    deletedDays = r.data.optInt("deletedDays", 0),
+                    remainingDays = r.data.optInt("remainingDays", 0),
+                    totals = r.data.optJSONObject("totals")?.let { JsonCodec.remoteTotalsFromServerJson(it) }
+                )
+            )
+            is ApiResult.Err -> r
+        }
+    }
 
     fun fetchConfig(baseUrl: String, token: String): ApiResult<FamilyConfig> =
         when (val r = request(baseUrl, "GET", "/api/config", token = token)) {

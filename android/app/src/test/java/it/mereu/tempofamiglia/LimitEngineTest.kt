@@ -33,7 +33,10 @@ import it.mereu.tempofamiglia.domain.RemoteTotals
 import it.mereu.tempofamiglia.domain.SeedDefaults
 import it.mereu.tempofamiglia.domain.ServerGuideInfo
 import it.mereu.tempofamiglia.domain.SimpleUsageEvent
+import it.mereu.tempofamiglia.domain.ChartGranularity
+import it.mereu.tempofamiglia.domain.DayStatsEntry
 import it.mereu.tempofamiglia.domain.StatsEngine
+import it.mereu.tempofamiglia.domain.StatsPeriod
 import it.mereu.tempofamiglia.domain.StepNavState
 import it.mereu.tempofamiglia.domain.TransitionDirection
 import it.mereu.tempofamiglia.domain.UrlPolicy
@@ -644,7 +647,7 @@ class LimitEngineTest {
             resolvedCategoryId = "film",
             todayKey = "2026-12-23"
         )
-        // Record vecchio (>90 giorni) deve essere potato automaticamente
+        // Record vecchio (>90 giorni) DEVE essere conservato (storico permanente)
         records = StatsEngine.foldDeltaIntoRecords(
             records,
             UsageDelta("old", "2025-01-01", "com.roblox.client", 900, 1000L, categoryId = "giochi"),
@@ -652,7 +655,7 @@ class LimitEngineTest {
             resolvedCategoryId = "giochi",
             todayKey = "2026-12-23"
         )
-        assertEquals(2, records.size)
+        assertEquals(3, records.size)
 
         val report = StatsEngine.buildLocalStatsReport(
             records = records,
@@ -2765,5 +2768,234 @@ class LimitEngineTest {
         }
         assertTrue(itMap["breadcrumb_controls_section"]!!.contains(">"))
         assertTrue(enMap["breadcrumb_controls_section"]!!.contains(">"))
+    }
+
+    @Test
+    fun permanentHistoryPreservesOldRecordsAndMigratesLegacyDeltas() {
+        val cfg = SeedDefaults.defaultConfig(deviceId = "tab")
+        val existing = listOf(
+            it.mereu.tempofamiglia.domain.DailyUsageRecord("2024-01-15", "tab", "com.roblox.client", "giochi", 1200),
+            it.mereu.tempofamiglia.domain.DailyUsageRecord("2026-12-24", "tab", "com.epicgames.fortnite", "giochi", 600)
+        )
+        val pruned = StatsEngine.pruneRecords(existing, "2026-12-24")
+        assertEquals(2, pruned.size)
+        assertEquals("2024-01-15", pruned.first().dayKey)
+
+        // Legacy deltas: covered pair skipped (no double count), uncovered pair migrated
+        val legacyDeltas = listOf(
+            UsageDelta("dup", "2026-12-24", "com.epicgames.fortnite", 600, 1000L, categoryId = "giochi"),
+            UsageDelta("new", "2026-11-01", "com.google.android.youtube", 900, 1000L, categoryId = null)
+        )
+        val migrated = StatsEngine.migrateLegacyDataToRecords(existing, legacyDeltas, cfg, "tab")
+        assertEquals(3, migrated.size)
+        val yt = migrated.first { it.packageName == "com.google.android.youtube" }
+        assertEquals("intrattenimento", yt.categoryId)
+        assertEquals(900, yt.seconds)
+        val fn = migrated.first { it.packageName == "com.epicgames.fortnite" }
+        assertEquals(600, fn.seconds)
+    }
+
+    @Test
+    fun statsPeriodsArbitraryRangesAndExactCrossDimensionSlicing() {
+        val cfg = SeedDefaults.defaultConfig(deviceId = "tab")
+        val records = listOf(
+            it.mereu.tempofamiglia.domain.DailyUsageRecord("2026-12-10", "tab", "com.roblox.client", "giochi", 1000),
+            it.mereu.tempofamiglia.domain.DailyUsageRecord("2026-12-15", "phone", "com.google.android.youtube", "intrattenimento", 500),
+            it.mereu.tempofamiglia.domain.DailyUsageRecord("2026-12-20", "tab", "com.roblox.client", "giochi", 1800),
+            it.mereu.tempofamiglia.domain.DailyUsageRecord("2026-12-24", "phone", "com.instagram.android", "social", 1200)
+        )
+        val allReport = StatsEngine.buildLocalStatsReport(
+            records = records,
+            unsyncedDeltas = emptyList(),
+            config = cfg,
+            deviceId = "tab",
+            deviceName = "Tablet",
+            todayKey = "2026-12-24",
+            period = StatsPeriod.ALL
+        )
+        assertTrue(allReport.allTime)
+        assertEquals("2026-12-10", allReport.earliestDayKey)
+        assertEquals(4500, allReport.totalSeconds)
+        assertNull(allReport.previousPeriod)
+
+        // Slice to 7 days (2026-12-18..2026-12-24): only 2026-12-20 (1800) and 2026-12-24 (1200)
+        val s7 = StatsEngine.sliceReport(allReport, StatsPeriod.DAYS_7)
+        assertEquals(7, s7.days)
+        assertEquals(3000, s7.totalSeconds)
+        assertEquals(1800, s7.byCategory["giochi"]!!.byDevice["tab"])
+        assertNull(s7.byCategory["intrattenimento"])
+        // Previous 7 days (2026-12-11..2026-12-17): 2026-12-15 (500)
+        assertEquals(500, s7.previousPeriod!!.totalSeconds)
+
+        // Arbitrary range
+        val custom = StatsEngine.sliceReportByDateRange(allReport, "2026-12-10", "2026-12-16")
+        assertEquals(7, custom.days)
+        assertEquals(1500, custom.totalSeconds)
+
+        // Filter by category and device
+        val filtered = StatsEngine.filterReport(allReport, categoryId = "giochi", deviceId = "tab")
+        assertEquals(2800, filtered.totalSeconds)
+        assertEquals(1, filtered.byDevice.size)
+        assertEquals(1, filtered.byCategory.size)
+    }
+
+    @Test
+    fun statsPeriodComparisonAndChartBucketingDayWeekMonth() {
+        val cmpUp = StatsEngine.computeComparison(1500, 1000)
+        assertEquals(500, cmpUp.deltaSeconds)
+        assertEquals(50, cmpUp.deltaPercent)
+
+        val cmpDown = StatsEngine.computeComparison(600, 1200)
+        assertEquals(-600, cmpDown.deltaSeconds)
+        assertEquals(-50, cmpDown.deltaPercent)
+
+        val cmpZeroPrev = StatsEngine.computeComparison(300, 0)
+        assertNull(cmpZeroPrev.deltaPercent)
+
+        // Nice Y axis presets
+        assertEquals(1800, StatsEngine.niceYAxisMaxSeconds(900))
+        assertEquals(3600, StatsEngine.niceYAxisMaxSeconds(2500))
+        assertEquals(10800, StatsEngine.niceYAxisMaxSeconds(8000))
+
+        // DAY granularity (7 days)
+        val keys7 = StatsEngine.lastDayKeys("2026-12-24", 7)
+        val days7 = keys7.map { k -> DayStatsEntry(k, 600) }
+        val pts7 = StatsEngine.buildChartPoints(days7, previousDailyTotals = List(7) { 300 })
+        assertEquals(7, pts7.size)
+        assertEquals(ChartGranularity.DAY, pts7.first().granularity)
+        assertEquals(300, pts7.first().previousTotalSeconds)
+
+        // WEEK granularity (90 days -> 13 buckets)
+        val keys90 = StatsEngine.lastDayKeys("2026-12-24", 90)
+        val days90 = keys90.map { k -> DayStatsEntry(k, 100) }
+        val pts90 = StatsEngine.buildChartPoints(days90)
+        assertEquals(ChartGranularity.WEEK, pts90.first().granularity)
+        assertEquals(13, pts90.size)
+        assertEquals("2026-12-24", pts90.last().endDayKey)
+        assertEquals(9000, pts90.sumOf { it.totalSeconds })
+
+        // MONTH granularity (365 days)
+        val keys365 = StatsEngine.lastDayKeys("2026-12-24", 365)
+        val days365 = keys365.map { k -> DayStatsEntry(k, 60) }
+        val pts365 = StatsEngine.buildChartPoints(days365)
+        assertEquals(ChartGranularity.MONTH, pts365.first().granularity)
+        assertTrue(pts365.size in 12..13)
+        assertEquals(365 * 60, pts365.sumOf { it.totalSeconds })
+
+        assertEquals("0 KB", StatsEngine.formatStorageSize(0))
+        assertEquals("< 1 KB", StatsEngine.formatStorageSize(500))
+        assertEquals("2 KB", StatsEngine.formatStorageSize(2048))
+    }
+
+    @Test
+    fun statsCsvAndJsonExportEscapingAndAccuracy() {
+        val cfg = SeedDefaults.defaultConfig(deviceId = "d1")
+        val records = listOf(
+            it.mereu.tempofamiglia.domain.DailyUsageRecord("2026-12-20", "d1", "com.roblox.client", "giochi", 900)
+        )
+        val report = StatsEngine.buildLocalStatsReport(records, emptyList(), cfg, "d1", "Tab, \"Kids\"", "2026-12-24", StatsPeriod.ALL)
+        val csv = StatsEngine.exportToCsv(
+            report,
+            categoryNameResolver = { "Giochi" },
+            deviceNameResolver = { "Tab, \"Kids\"" },
+            appNameResolver = { "Roblox" }
+        )
+        assertTrue(csv.startsWith("date,device_id,device_name,category_id,category_name,package_name,app_name,seconds,minutes\n"))
+        assertTrue(csv.contains("\"Tab, \"\"Kids\"\"\""))
+        assertTrue(csv.contains("15.00"))
+
+        val json = StatsEngine.exportToJson(
+            report,
+            exportedAtMs = 123456L,
+            categoryNameResolver = { "Giochi" },
+            deviceNameResolver = { "Tab, \"Kids\"" },
+            appNameResolver = { "Roblox" }
+        )
+        assertTrue(json.contains("\"exportedAtMs\": 123456"))
+        assertTrue(json.contains("\"Tab, \\\"Kids\\\"\""))
+        assertTrue(json.contains("\"seconds\": 900"))
+    }
+
+    @Test
+    fun round26InteractiveChartsAndPermanentHistoryStringsItEn() {
+        val resDir = listOf(File("android/app/src/main/res"), File("app/src/main/res")).firstOrNull { it.isDirectory }
+            ?: throw AssertionError("Cartella res non trovata")
+        fun parseStrings(file: File): Map<String, String> {
+            val content = file.readText(Charsets.UTF_8)
+            val re = Regex("""<string\s+name="([^"]+)"[^>]*>(.*?)</string>""", setOf(RegexOption.DOT_MATCHES_ALL))
+            return re.findAll(content).associate { it.groupValues[1] to it.groupValues[2] }
+        }
+        val itMap = parseStrings(File(resDir, "values/strings.xml"))
+        val enMap = parseStrings(File(resDir, "values-en/strings.xml"))
+        val requiredKeys = listOf(
+            "common_days_range_90",
+            "common_period_all",
+            "chart_no_data",
+            "chart_daily_average",
+            "chart_compare_toggle",
+            "chart_vs_previous_total",
+            "chart_scrub_hint",
+            "chart_prev_point_cd",
+            "chart_next_point_cd",
+            "chart_bucket_meta",
+            "chart_point_compare",
+            "chart_open_day_detail",
+            "chart_open_period_days",
+            "chart_legend_average",
+            "chart_legend_previous",
+            "stats_period_total_label",
+            "stats_trend_period",
+            "stats_by_device_label",
+            "stats_daily_history_label",
+            "stats_categories_on_device_label",
+            "stats_top_apps_label",
+            "stats_app_summary_label",
+            "breadcrumb_stats_history",
+            "history_open_full_title",
+            "history_open_full_desc",
+            "history_open_full_cd",
+            "history_title",
+            "history_permanent_note",
+            "history_storage_badge",
+            "history_filter_header",
+            "history_preset_1y",
+            "history_preset_custom",
+            "history_from_date",
+            "history_to_date",
+            "history_filter_all_categories",
+            "history_filter_all_devices",
+            "history_export_header",
+            "history_export_desc",
+            "history_export_csv",
+            "history_export_json",
+            "history_export_success_server",
+            "history_export_success_local",
+            "history_export_error",
+            "history_days_header",
+            "history_days_empty",
+            "history_day_meta",
+            "history_show_more",
+            "history_delete_header",
+            "history_delete_desc_pin",
+            "history_delete_desc_no_pin",
+            "history_delete_range_btn",
+            "history_delete_all_btn",
+            "history_delete_all_confirm_title",
+            "history_delete_range_confirm_title",
+            "history_delete_all_confirm_msg",
+            "history_delete_range_confirm_msg",
+            "history_delete_done",
+            "history_delete_err_offline"
+        )
+        val placeholderRe = Regex("""%\d+\$[sd]""")
+        for (key in requiredKeys) {
+            val itVal = itMap[key]
+            val enVal = enMap[key]
+            assertTrue(!itVal.isNullOrBlank())
+            assertTrue(!enVal.isNullOrBlank())
+            val itPh = placeholderRe.findAll(itVal!!).map { it.value }.toSet()
+            val enPh = placeholderRe.findAll(enVal!!).map { it.value }.toSet()
+            assertEquals(itPh, enPh)
+        }
     }
 }

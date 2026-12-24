@@ -175,6 +175,14 @@ fun TempoFamigliaApp(
         }
     }
 
+    fun requireFreshPin(action: () -> Unit) {
+        if (!repo.store.hasPin()) {
+            action()
+        } else {
+            pendingPinAction = action
+        }
+    }
+
     val showOnboarding = DeviceRolePolicy.requiresOnboarding(
         isFirstRunCompleted = snapshot.isFirstRunCompleted,
         usageMode = snapshot.usageMode,
@@ -340,6 +348,8 @@ fun TempoFamigliaApp(
                                         repo = repo,
                                         snapshot = snapshot,
                                         summary = summary,
+                                        requireFreshPin = ::requireFreshPin,
+                                        onShowMessage = ::showSnackbar,
                                         onBack = { navState = navState.popBack() },
                                         onNavigate = { next -> navState = navState.pushDetail(MainDetail.Stats(next)) }
                                     )

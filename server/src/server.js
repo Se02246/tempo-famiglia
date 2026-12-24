@@ -13,8 +13,15 @@ import {
   normalizeFamilyCode,
   verifyFamilyCodeHash,
 } from './store.js';
-import { STATS_RETENTION_DAYS, computeDayTotals, computeHistory7Days, computeRangeStats } from './limits.js';
-import { TIME_ZONE, clampDeltaDayKey, getRomeDayKey } from './time.js';
+import {
+  MAX_STATS_SPAN_DAYS,
+  computeDayTotals,
+  computeHistory7Days,
+  computeRangeStats,
+  exportStatsToCsv,
+  exportStatsToJson,
+} from './limits.js';
+import { TIME_ZONE, clampDeltaDayKey, dayKeyToUtcDays, getRomeDayKey, isValidDayKey } from './time.js';
 import { renderPrivacyHtml, resolvePrivacyLang } from './privacy.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -43,6 +50,51 @@ function sanitizeString(value, fallback = '', maxLen = 120) {
   const trimmed = value.trim();
   if (!trimmed) return fallback;
   return trimmed.slice(0, maxLen);
+}
+
+function parseStatsQuery(url, { defaultAll = false } = {}) {
+  const rawRange = (url.searchParams.get('range') || '').trim().toLowerCase();
+  const rawAll = (url.searchParams.get('all') || '').trim().toLowerCase();
+  const rawFrom = url.searchParams.get('from');
+  const rawTo = url.searchParams.get('to');
+  const rawDays = url.searchParams.get('days');
+
+  const hasAny =
+    Boolean(rawRange) ||
+    Boolean(rawAll) ||
+    (rawFrom !== null && rawFrom !== '') ||
+    (rawTo !== null && rawTo !== '') ||
+    (rawDays !== null && rawDays !== '');
+
+  if (!hasAny) {
+    return { ok: true, options: defaultAll ? { all: true } : { days: 7 } };
+  }
+  if (rawRange === 'all' || rawAll === '1' || rawAll === 'true') {
+    return { ok: true, options: { all: true } };
+  }
+  if (rawFrom !== null || rawTo !== null) {
+    const from = (rawFrom || '').trim();
+    const to = (rawTo || '').trim();
+    if (!isValidDayKey(from) || !isValidDayKey(to)) {
+      return { ok: false, error: 'Parametri from/to non validi: usa il formato YYYY-MM-DD.' };
+    }
+    if (from > to) {
+      return { ok: false, error: 'La data di inizio (from) deve precedere o coincidere con la data di fine (to).' };
+    }
+    const span = dayKeyToUtcDays(to) - dayKeyToUtcDays(from) + 1;
+    if (span > MAX_STATS_SPAN_DAYS) {
+      return { ok: false, error: `Intervallo troppo ampio: massimo ${MAX_STATS_SPAN_DAYS} giorni.` };
+    }
+    return { ok: true, options: { from, to } };
+  }
+  if (rawDays !== null && rawDays !== '') {
+    const parsed = Number(rawDays);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_STATS_SPAN_DAYS) {
+      return { ok: false, error: `Intervallo non valido: usa un intero tra 1 e ${MAX_STATS_SPAN_DAYS} giorni.` };
+    }
+    return { ok: true, options: { days: parsed } };
+  }
+  return { ok: true, options: defaultAll ? { all: true } : { days: 7 } };
 }
 
 function sendJson(res, statusCode, payload, extraHeaders = {}) {
@@ -1138,21 +1190,118 @@ export function createAppServer({
         return;
       }
 
-      // GET /api/stats?days=7|30|90
+      // GET /api/stats?days=N | ?from=YYYY-MM-DD&to=YYYY-MM-DD | ?range=all
       if (method === 'GET' && pathname === '/api/stats') {
         const auth = requireAuth(req, res);
         if (!auth) return;
-        const rawDays = url.searchParams.get('days');
-        let days = 7;
-        if (rawDays !== null && rawDays !== '') {
-          const parsed = Number(rawDays);
-          if (!Number.isInteger(parsed) || parsed < 1 || parsed > STATS_RETENTION_DAYS) {
-            sendJson(res, 400, { error: `Intervallo non valido: usa un intero tra 1 e ${STATS_RETENTION_DAYS} giorni.` });
+        const parsed = parseStatsQuery(url, { defaultAll: false });
+        if (!parsed.ok) {
+          sendJson(res, 400, { error: parsed.error });
+          return;
+        }
+        sendJson(res, 200, computeRangeStats(auth.family, todayKey, parsed.options));
+        return;
+      }
+
+      // GET /api/stats/export?format=csv|json[&from=...&to=... | &range=all | &days=N]
+      if (method === 'GET' && pathname === '/api/stats/export') {
+        const auth = requireAuth(req, res);
+        if (!auth) return;
+        const format = (url.searchParams.get('format') || 'json').trim().toLowerCase();
+        if (format !== 'csv' && format !== 'json') {
+          sendJson(res, 400, { error: 'Formato non valido: usa csv o json.' });
+          return;
+        }
+        const parsed = parseStatsQuery(url, { defaultAll: true });
+        if (!parsed.ok) {
+          sendJson(res, 400, { error: parsed.error });
+          return;
+        }
+        const report = computeRangeStats(auth.family, todayKey, parsed.options);
+        if (format === 'csv') {
+          const csv = exportStatsToCsv(report, auth.family);
+          res.writeHead(200, {
+            'Content-Type': 'text/csv; charset=utf-8',
+            'Content-Length': Buffer.byteLength(csv),
+            'Content-Disposition': `attachment; filename="tempo-famiglia-history-${todayKey}.csv"`,
+            'Cache-Control': 'no-store',
+          });
+          res.end(csv);
+          return;
+        }
+        const jsonBody = JSON.stringify(exportStatsToJson(report, auth.family, nowMs), null, 2);
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(jsonBody),
+          'Content-Disposition': `attachment; filename="tempo-famiglia-history-${todayKey}.json"`,
+          'Cache-Control': 'no-store',
+        });
+        res.end(jsonBody);
+        return;
+      }
+
+      // DELETE /api/stats/history (optional JSON body { from, to })
+      if (method === 'DELETE' && pathname === '/api/stats/history') {
+        const auth = requireAuth(req, res);
+        if (!auth) return;
+        const body = await readJsonBody(req);
+        const { family } = auth;
+        family.usageByDay = family.usageByDay || {};
+        const hasFrom = typeof body.from === 'string' && body.from.trim().length > 0;
+        const hasTo = typeof body.to === 'string' && body.to.trim().length > 0;
+
+        let deletedDays = 0;
+        if (hasFrom || hasTo) {
+          const from = hasFrom ? body.from.trim() : '';
+          const to = hasTo ? body.to.trim() : '';
+          if (!isValidDayKey(from) || !isValidDayKey(to) || from > to) {
+            sendJson(res, 400, { error: 'Intervallo from/to non valido: usa YYYY-MM-DD con from <= to.' });
             return;
           }
-          days = parsed;
+          for (const dayKey of Object.keys(family.usageByDay)) {
+            if (dayKey >= from && dayKey <= to) {
+              if (dayKey !== todayKey) {
+                delete family.usageByDay[dayKey];
+              } else {
+                const prevVersion = Number(family.usageByDay[todayKey]?.resetVersion || 0);
+                family.usageByDay[todayKey] = {
+                  resetVersion: prevVersion + 1,
+                  resetAtMs: nowMs,
+                  byDevicePackage: {},
+                  byDevicePackageCategory: {},
+                };
+              }
+              deletedDays += 1;
+            }
+          }
+        } else {
+          const prevVersion = Number(family.usageByDay[todayKey]?.resetVersion || 0);
+          deletedDays = Object.keys(family.usageByDay).length;
+          family.usageByDay = {
+            [todayKey]: {
+              resetVersion: prevVersion + 1,
+              resetAtMs: nowMs,
+              byDevicePackage: {},
+              byDevicePackageCategory: {},
+            },
+          };
         }
-        sendJson(res, 200, computeRangeStats(auth.family, todayKey, days));
+
+        store.save();
+        const remainingDays = Object.keys(family.usageByDay).filter((d) => {
+          const b = family.usageByDay[d];
+          return b && ((b.byDevicePackage && Object.keys(b.byDevicePackage).length > 0) ||
+            (b.byDevicePackageCategory && Object.keys(b.byDevicePackageCategory).length > 0));
+        }).length;
+        const totals = computeDayTotals(family, todayKey);
+        sendJson(res, 200, {
+          ok: true,
+          deletedDays,
+          remainingDays,
+          today: todayKey,
+          resetAtMs: nowMs,
+          totals,
+        });
         return;
       }
 
@@ -1167,6 +1316,7 @@ export function createAppServer({
           resetVersion: prevVersion + 1,
           resetAtMs: nowMs,
           byDevicePackage: {},
+          byDevicePackageCategory: {},
         };
         store.save();
 

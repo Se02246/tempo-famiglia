@@ -71,6 +71,18 @@ export function getLastNDaysKeys(todayKey, count = 7) {
   return keys;
 }
 
+export function getDayKeysBetween(fromKey, toKey) {
+  if (!isValidDayKey(fromKey) || !isValidDayKey(toKey) || fromKey > toKey) {
+    return [];
+  }
+  const span = dayKeyToUtcDays(toKey) - dayKeyToUtcDays(fromKey);
+  const keys = [];
+  for (let i = 0; i <= span; i += 1) {
+    keys.push(shiftDayKey(fromKey, i));
+  }
+  return keys;
+}
+
 /**
  * Accepts a delta dayKey within [serverToday - maxPastDays, serverToday].
  * Future dates (e.g. manipulated clock) are clamped to serverToday.

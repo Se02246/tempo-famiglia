@@ -228,7 +228,7 @@ function renderItalianPrivacy() {
     <section>
       <h2>6. Conservazione e cancellazione dei dati</h2>
       <ul>
-        <li><strong>Statistiche di utilizzo:</strong> conservate per <strong>90 giorni</strong>, dopodiché avviene la <strong>cancellazione automatica</strong> sia lato server sia lato locale.</li>
+        <li><strong>Statistiche e storico permanente:</strong> gli aggregati giornalieri di utilizzo (categoria, dispositivo e app — pochi KB al giorno) restano conservati <strong>sul server dell'utente (e localmente sul dispositivo) senza scadenza automatica</strong> finché l'utente non li cancella manualmente dall'app dietro PIN. È sempre possibile esportare lo storico in formato <strong>CSV</strong> o <strong>JSON</strong>.</li>
         <li><strong>Cancellazione gruppo dispositivi:</strong> è possibile scollegare un singolo dispositivo o gruppo dall'app oppure richiedere la cancellazione dell'intero gruppo dispositivi e dei relativi dati al gestore del server.</li>
         <li><strong>Dati locali:</strong> la <strong>disinstallazione</strong> dell'app rimuove tutti i dati locali memorizzati sul dispositivo.</li>
       </ul>
@@ -343,7 +343,7 @@ function renderEnglishPrivacy() {
     <section>
       <h2>6. Data retention and deletion</h2>
       <ul>
-        <li><strong>Usage statistics:</strong> retained for <strong>90 days</strong>, after which they are <strong>automatically deleted</strong> both on the server and locally.</li>
+        <li><strong>Usage statistics and permanent history:</strong> daily usage aggregates (category, device, and app — a few KB per day) are stored <strong>permanently on the user's server (and locally on device) with no automatic expiration</strong> until manually deleted from the app behind the PIN. You can export your history at any time in <strong>CSV</strong> or <strong>JSON</strong> format.</li>
         <li><strong>Device group deletion:</strong> you can unlink individual devices or groups from the app, or request full deletion of a device group and its data from the server administrator.</li>
         <li><strong>Local data:</strong> <strong>uninstalling</strong> the app removes all local data stored on the device.</li>
       </ul>
