@@ -20,8 +20,8 @@ import it.mereu.tempofamiglia.domain.OverlayStateMachine
 import it.mereu.tempofamiglia.domain.SimpleUsageEvent
 import it.mereu.tempofamiglia.domain.UsageAccumulator
 import it.mereu.tempofamiglia.domain.UsageDelta
+import it.mereu.tempofamiglia.domain.UsageStatSnapshot
 import it.mereu.tempofamiglia.widget.TempoWidgetProvider
-import kotlin.math.max
 
 /**
  * Motore di conteggio monotono e applicazione dei limiti basato solo su UsageStatsManager (~2s)
@@ -62,7 +62,6 @@ class MonitorController private constructor(context: Context) {
     private val lock = Any()
     private var currentPackage: String? = null
     private var lastFlushElapsedMs: Long = SystemClock.elapsedRealtime()
-    private var lastEventTimestampMs: Long = 0L
     private var screenInteractive: Boolean = true
     private var lastObservedDayKey: String = LocalStore.currentRomeDayKey()
 
@@ -121,7 +120,6 @@ class MonitorController private constructor(context: Context) {
                 screenInteractive = true
                 accumulator.resetTracking(nowElapsed)
                 lastObservedDayKey = today
-                lastEventTimestampMs = 0L
                 action = OverlayAction.Keep
             }
         }
@@ -191,22 +189,30 @@ class MonitorController private constructor(context: Context) {
             }
 
             if (screenInteractive) {
+                val overlayVisible = overlayManager.isShowing
                 val pkg = currentPackage
                 if (!pkg.isNullOrBlank()) {
                     val eval = evaluateLocked(pkg, today, nowWall)
                     decision = eval
-                    action = overlayStateMachine.onForegroundEvaluation(pkg, eval)
+                    action = overlayStateMachine.onForegroundEvaluation(pkg, eval, isOverlayVisible = overlayVisible)
                 } else {
                     isCategorizedForeground = false
                     store.setActiveForeground(null, null)
+                    if (!overlayVisible) {
+                        overlayStateMachine.onOverlayNotVisible()
+                    }
                 }
 
                 // Se l'overlay è visibile per un altro package ancora bloccato, ricontrolla anche quello
                 // (es. se nel frattempo sono stati concessi minuti extra o fatto un reset dal tablet)
                 val activeBlocked = overlayStateMachine.activeBlockedPackage
                 if (activeBlocked != null && activeBlocked != pkg) {
-                    val activeEval = evaluateLocked(activeBlocked, today, nowWall)
-                    action = overlayStateMachine.onReevaluateActive(activeEval)
+                    if (overlayVisible) {
+                        val activeEval = evaluateLocked(activeBlocked, today, nowWall)
+                        action = overlayStateMachine.onReevaluateActive(activeEval, isOverlayVisible = true)
+                    } else {
+                        overlayStateMachine.onOverlayNotVisible()
+                    }
                 }
             }
         }
@@ -223,16 +229,20 @@ class MonitorController private constructor(context: Context) {
         synchronized(lock) {
             val nowWall = System.currentTimeMillis()
             val today = LocalStore.currentRomeDayKey(nowWall)
+            val overlayVisible = overlayManager.isShowing
             val activeBlocked = overlayStateMachine.activeBlockedPackage
-            if (activeBlocked != null) {
+            if (activeBlocked != null && overlayVisible) {
                 val activeEval = evaluateLocked(activeBlocked, today, nowWall)
-                action = overlayStateMachine.onReevaluateActive(activeEval)
+                action = overlayStateMachine.onReevaluateActive(activeEval, isOverlayVisible = true)
                 decision = activeEval
             } else {
+                if (activeBlocked != null && !overlayVisible) {
+                    overlayStateMachine.onOverlayNotVisible()
+                }
                 val pkg = currentPackage ?: return@synchronized
                 val eval = evaluateLocked(pkg, today, nowWall)
                 decision = eval
-                action = overlayStateMachine.onForegroundEvaluation(pkg, eval)
+                action = overlayStateMachine.onForegroundEvaluation(pkg, eval, isOverlayVisible = overlayVisible)
             }
         }
         if (decision != null) {
@@ -337,44 +347,75 @@ class MonitorController private constructor(context: Context) {
     private fun pollForegroundFromUsageStats(nowWallMs: Long): String? {
         if (!PermissionHelper.hasUsageStats(appContext)) return currentPackage
         return runCatching {
-            val startMs = if (lastEventTimestampMs <= 0L) {
-                nowWallMs - INITIAL_LOOKBACK_MS
-            } else {
-                max(lastEventTimestampMs - 1_000L, nowWallMs - INCREMENTAL_LOOKBACK_MS)
-            }
+            val startMs = nowWallMs - WINDOW_LOOKBACK_MS
             val usageEvents = usageStatsManager.queryEvents(startMs, nowWallMs)
             val rawEvent = UsageEvents.Event()
             val collected = mutableListOf<SimpleUsageEvent>()
-            var maxSeenTs = lastEventTimestampMs
 
             while (usageEvents.hasNextEvent()) {
                 usageEvents.getNextEvent(rawEvent)
                 val ts = rawEvent.timeStamp
+                val eventType = rawEvent.eventType
+                if (eventType == UsageEvents.Event.SCREEN_NON_INTERACTIVE) {
+                    collected.add(
+                        SimpleUsageEvent(
+                            packageName = "",
+                            timestampMs = ts,
+                            isResumed = false,
+                            isPausedOrStopped = false,
+                            isScreenOff = true
+                        )
+                    )
+                    continue
+                }
                 val pkg = rawEvent.packageName ?: continue
-                if (ts <= lastEventTimestampMs || pkg.isBlank()) continue
+                if (pkg.isBlank()) continue
 
-                val isResumed = rawEvent.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
-                    @Suppress("DEPRECATION") (rawEvent.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND)
-                val isPausedOrStopped = rawEvent.eventType == UsageEvents.Event.ACTIVITY_PAUSED ||
-                    rawEvent.eventType == UsageEvents.Event.ACTIVITY_STOPPED ||
-                    @Suppress("DEPRECATION") (rawEvent.eventType == UsageEvents.Event.MOVE_TO_BACKGROUND)
+                val isResumed = eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
+                    @Suppress("DEPRECATION") (eventType == UsageEvents.Event.MOVE_TO_FOREGROUND)
+                val isStopped = eventType == UsageEvents.Event.ACTIVITY_STOPPED
+                val isPaused = eventType == UsageEvents.Event.ACTIVITY_PAUSED ||
+                    @Suppress("DEPRECATION") (eventType == UsageEvents.Event.MOVE_TO_BACKGROUND)
 
-                if (isResumed || isPausedOrStopped) {
+                if (isResumed || isPaused || isStopped) {
                     collected.add(
                         SimpleUsageEvent(
                             packageName = pkg,
                             timestampMs = ts,
                             isResumed = isResumed,
-                            isPausedOrStopped = isPausedOrStopped
+                            isPausedOrStopped = isPaused || isStopped,
+                            className = rawEvent.className,
+                            isStopped = isStopped
                         )
                     )
-                    if (ts > maxSeenTs) maxSeenTs = ts
                 }
             }
-            if (maxSeenTs > lastEventTimestampMs) {
-                lastEventTimestampMs = maxSeenTs
-            }
-            ForegroundEventResolver.resolveForeground(currentPackage, collected)
+
+            val statSnapshots = runCatching {
+                val stats = usageStatsManager.queryUsageStats(
+                    UsageStatsManager.INTERVAL_BEST,
+                    startMs,
+                    nowWallMs
+                ).orEmpty()
+                val byPkg = HashMap<String, Long>()
+                for (stat in stats) {
+                    val pkg = stat.packageName ?: continue
+                    val usedMs = stat.lastTimeUsed
+                    if (pkg.isBlank() || usedMs <= 0L) continue
+                    val prev = byPkg[pkg]
+                    if (prev == null || usedMs > prev) {
+                        byPkg[pkg] = usedMs
+                    }
+                }
+                byPkg.entries.map { (pkg, ts) -> UsageStatSnapshot(pkg, ts) }
+            }.getOrDefault(emptyList())
+
+            ForegroundEventResolver.resolveForeground(
+                previousPackage = currentPackage,
+                events = collected,
+                recentUsageStats = statSnapshots,
+                nowWallMs = nowWallMs
+            )
         }.getOrElse { currentPackage }
     }
 
@@ -409,8 +450,7 @@ class MonitorController private constructor(context: Context) {
     companion object {
         private const val WARNING_CHANNEL_ID = "tempo_famiglia_warnings"
         private const val FLUSH_INTERVAL_MS = 15_000L
-        private const val INITIAL_LOOKBACK_MS = 600_000L
-        private const val INCREMENTAL_LOOKBACK_MS = 30_000L
+        private const val WINDOW_LOOKBACK_MS = 5 * 60 * 1000L
 
         @Volatile
         private var instance: MonitorController? = null

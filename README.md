@@ -1,9 +1,16 @@
-# Tempo Famiglia (v1.9)
+# Tempo Famiglia (v1.10)
 
 Controllo genitori con **categorie sincronizzate tra più dispositivi Android**, pensato per affiancare Google Family Link **solo nel profilo secondario della bambina** (tablet e telefoni dei genitori).
 
 > [!IMPORTANT]
-> **Stato di verifica dell'APK:** l'APK debug in [`dist/tempo-famiglia-v1.9-debug.apk`](dist/tempo-famiglia-v1.9-debug.apk) (`versionCode 10`, `versionName 1.9`, `compileSdk`/`targetSdk 36` — Android 16) è **compilato, firmato e ispezionato staticamente**, ma **l'installazione reale (conferma Google Play Protect), il deploy Coolify e l'esecuzione a runtime su dispositivo reale/emulatore restano NON verificati**.
+> **Stato di verifica dell'APK:** l'APK debug in [`dist/tempo-famiglia-v1.10-debug.apk`](dist/tempo-famiglia-v1.10-debug.apk) (`versionCode 11`, `versionName 1.10`, `compileSdk`/`targetSdk 36` — Android 16) è **compilato, firmato e ispezionato staticamente**, ma **l'installazione reale (conferma Google Play Protect), il deploy Coolify e l'esecuzione a runtime su dispositivo reale/emulatore restano NON verificati**.
+
+## Novità v1.10: rilevamento foreground robusto e ri-comparsa immediata del blocco
+
+- **Ricostruzione foreground su finestra ampia (5 min):** `MonitorController.pollForegroundFromUsageStats()` non scarta più gli eventi con timestamp precedente/uguale all'ultimo visto (`ts <= lastEventTimestampMs`) e ricostruisce ogni ~2s lo stato da zero sull'intera finestra di `queryEvents` (`ForegroundEventResolver`), con deduplica per `(timestamp, package, className, tipo)`, ordinamento `STOPPED`/`PAUSED` prima di `RESUMED` a parità di timestamp, gestione multi-activity/PiP (uno `STOPPED` ritardato di un'activity precedente non cancella l'app attiva) e reset su `SCREEN_NON_INTERACTIVE`.
+- **Fallback incrociato `queryUsageStats`:** se `queryEvents` omette un `RESUMED` recente, `ForegroundEventResolver` usa `lastTimeUsed` più recente solo se strettamente successivo all'ultimo evento visto e recente (senza resuscitare app messe in pausa/chiuse e mantenendo intatto il conteggio monotono di `UsageAccumulator`).
+- **Visibilità reale dell'overlay:** `BlockOverlayManager` traccia attach/detach effettivi della view (`OnAttachStateChangeListener`, sequenza atomica dei comandi) e `OverlayStateMachine` restituisce sempre `Show` quando un'app bloccata è in foreground e l'overlay non è visibile, anche se package/motivo/categoria coincidono con lo stato precedente.
+- **Versione aggiornata:** `versionCode 11`, `versionName 1.10`, `APP_VERSION = "1.10"`.
 
 ## Novità v1.9: target API 36 (Android 16) per Google Play Console
 
@@ -144,7 +151,7 @@ Google Family Link offre limiti giornalieri **per dispositivo** e limiti per sin
 
 ```text
 parental-control-categorie/
-├── android/                  # Kotlin + Jetpack Compose Material 3 (minSdk 29, targetSdk 36, v1.9 / code 10)
+├── android/                  # Kotlin + Jetpack Compose Material 3 (minSdk 29, targetSdk 36, v1.10 / code 11)
 │   ├── app/src/main/java/it/mereu/tempofamiglia/
 │   │   ├── domain/           # Logica pura JVM: modelli, LimitEngine, ConfigMutations, PinCrypto, PinLockoutPolicy, OverlayStateMachine, UrlPolicy, UsageAccumulator, ForegroundEventResolver
 │   │   ├── data/             # JsonCodec, TokenCrypto (Keystore AES-GCM), LocalStore (atomico), SyncClient (HTTPS-only), AppRepository
@@ -156,7 +163,7 @@ parental-control-categorie/
 │   └── scripts/              # build-manual.sh e run-unit-tests.sh
 ├── server/                   # Server REST Node 24 (zero dipendenze esterne) + Dockerfile + test node --test
 └── dist/
-    └── tempo-famiglia-v1.9-debug.apk
+    └── tempo-famiglia-v1.10-debug.apk
 ```
 
 ---
@@ -170,7 +177,7 @@ parental-control-categorie/
 > - **NON** attivare Dati di utilizzo o Sovrapposizione per questa app nel profilo dei genitori.
 
 1. **Passa al profilo secondario** della bambina.
-2. Trasferisci `dist/tempo-famiglia-v1.9-debug.apk` in quel profilo e installalo.
+2. Trasferisci `dist/tempo-famiglia-v1.10-debug.apk` in quel profilo e installalo.
 3. Se **Google Family Link** chiede approvazione per origini sconosciute, autorizza temporaneamente dal telefono del genitore e richiudi l'opzione subito dopo l'installazione.
 4. Apri **Tempo Famiglia**, imposta nome bambina, nome dispositivo, **PIN genitore**, inserisci e verifica il tuo server HTTPS (es. `https://tempo.tuodominio.it`) e scegli **"Crea una nuova famiglia"**, **"Collega con codice famiglia"** oppure la modalità locale.
 

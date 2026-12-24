@@ -25,6 +25,7 @@ import it.mereu.tempofamiglia.domain.ExtraTimeTarget
 import it.mereu.tempofamiglia.domain.LimitEngine
 import it.mereu.tempofamiglia.domain.PinLockoutPolicy
 import it.mereu.tempofamiglia.domain.PinVerifyResult
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Overlay a tutto schermo nativo (zero dipendenze Compose nell'overlay per massima stabilità).
@@ -41,19 +42,49 @@ class BlockOverlayManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
+    private val commandSeq = AtomicLong(0L)
+    @Volatile
     private var overlayView: View? = null
+    @Volatile
     private var currentDecisionKey: String? = null
+    @Volatile
+    private var currentViewDetached: Boolean = true
+    @Volatile
+    private var expectedVisible: Boolean = false
 
     val isShowing: Boolean
-        get() = overlayView != null
+        get() = expectedVisible
 
     fun show(decision: BlockDecision) {
+        val seq = commandSeq.incrementAndGet()
+        expectedVisible = true
         mainHandler.post {
-            if (!Settings.canDrawOverlays(context)) return@post
+            if (seq != commandSeq.get()) return@post
+            if (!Settings.canDrawOverlays(context)) {
+                dismissInternal()
+                if (seq == commandSeq.get()) expectedVisible = false
+                return@post
+            }
             val key = "${decision.packageName}|${decision.reason}|${decision.categoryId}"
-            if (overlayView != null && currentDecisionKey == key) return@post
+            if (overlayView != null && !currentViewDetached && currentDecisionKey == key) return@post
             dismissInternal()
             val view = buildView(decision)
+            view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    if (v === overlayView) {
+                        currentViewDetached = false
+                    }
+                }
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    if (v === overlayView) {
+                        overlayView = null
+                        currentDecisionKey = null
+                        currentViewDetached = true
+                        expectedVisible = false
+                    }
+                }
+            })
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -71,19 +102,32 @@ class BlockOverlayManager(
             if (added) {
                 overlayView = view
                 currentDecisionKey = key
+                currentViewDetached = false
+            } else {
+                overlayView = null
+                currentDecisionKey = null
+                currentViewDetached = true
+                if (seq == commandSeq.get()) expectedVisible = false
             }
         }
     }
 
     fun dismiss() {
-        mainHandler.post { dismissInternal() }
+        val seq = commandSeq.incrementAndGet()
+        expectedVisible = false
+        mainHandler.post {
+            if (seq == commandSeq.get()) dismissInternal()
+        }
     }
 
     private fun dismissInternal() {
-        val v = overlayView ?: return
-        runCatching { windowManager.removeView(v) }
+        val v = overlayView
         overlayView = null
         currentDecisionKey = null
+        currentViewDetached = true
+        if (v != null) {
+            runCatching { windowManager.removeView(v) }
+        }
     }
 
     private fun dp(value: Int): Int =
@@ -194,6 +238,8 @@ class BlockOverlayManager(
                 dp(48)
             ).apply { topMargin = dp(20) }
             setOnClickListener {
+                commandSeq.incrementAndGet()
+                expectedVisible = false
                 dismissInternal()
                 onGoHome()
             }
@@ -286,6 +332,8 @@ class BlockOverlayManager(
                     return
                 }
                 errorText.visibility = View.GONE
+                commandSeq.incrementAndGet()
+                expectedVisible = false
                 dismissInternal()
                 onGrantExtra(extraTarget, minutes)
             }

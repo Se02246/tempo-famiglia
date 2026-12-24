@@ -23,6 +23,7 @@ import it.mereu.tempofamiglia.domain.StatsEngine
 import it.mereu.tempofamiglia.domain.UrlPolicy
 import it.mereu.tempofamiglia.domain.UsageAccumulator
 import it.mereu.tempofamiglia.domain.UsageDelta
+import it.mereu.tempofamiglia.domain.UsageStatSnapshot
 import it.mereu.tempofamiglia.domain.WidgetFormatter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -645,5 +646,264 @@ class LimitEngineTest {
         val overflowModel = WidgetFormatter.buildModel("Sofia", manyCfg, manySummary, true, false, false, "12:50")
         assertEquals(4, overflowModel.rows.size)
         assertEquals(2, overflowModel.overflowCount)
+    }
+
+    @Test
+    fun foregroundResolverHandlesLateResumedOutOfOrderSameTimestampAndMultiActivity() {
+        val launcher = "com.sec.android.app.launcher"
+        val netflix = "com.netflix.mediaclient"
+        val prime = "com.amazon.avod.thirdpartyclient"
+        val youtube = "com.google.android.youtube"
+
+        // 1) RESUMED(Netflix) in ritardo consegnato con timestamp precedente al PAUSED(Launcher)
+        assertEquals(
+            netflix,
+            ForegroundEventResolver.resolveForeground(
+                previousPackage = launcher,
+                events = listOf(
+                    SimpleUsageEvent(launcher, 2000L, isResumed = false, isPausedOrStopped = true),
+                    SimpleUsageEvent(netflix, 1900L, isResumed = true, isPausedOrStopped = false)
+                )
+            )
+        )
+
+        // 2) PAUSED(Prime) arrivato fuori ordine dopo RESUMED(Netflix) -> resta Netflix
+        assertEquals(
+            netflix,
+            ForegroundEventResolver.resolveForeground(
+                previousPackage = prime,
+                events = listOf(
+                    SimpleUsageEvent(netflix, 3000L, isResumed = true, isPausedOrStopped = false),
+                    SimpleUsageEvent(prime, 3100L, isResumed = false, isPausedOrStopped = true)
+                )
+            )
+        )
+
+        // 3) Stesso timestamp: PAUSED(Prime) e RESUMED(Netflix) @ 5000 (anche con RESUMED prima in lista) -> Netflix
+        assertEquals(
+            netflix,
+            ForegroundEventResolver.resolveForeground(
+                previousPackage = prime,
+                events = listOf(
+                    SimpleUsageEvent(netflix, 5000L, isResumed = true, isPausedOrStopped = false),
+                    SimpleUsageEvent(prime, 5000L, isResumed = false, isPausedOrStopped = true)
+                )
+            )
+        )
+
+        // 4) Eventi duplicati nella finestra ampia vengono deduplicati senza effetti collaterali
+        assertEquals(
+            netflix,
+            ForegroundEventResolver.resolveForeground(
+                previousPackage = null,
+                events = listOf(
+                    SimpleUsageEvent(netflix, 5000L, isResumed = true, isPausedOrStopped = false, className = "HomeActivity"),
+                    SimpleUsageEvent(netflix, 5000L, isResumed = true, isPausedOrStopped = false, className = "HomeActivity"),
+                    SimpleUsageEvent(prime, 4900L, isResumed = true, isPausedOrStopped = false, className = "MainActivity"),
+                    SimpleUsageEvent(prime, 5000L, isResumed = false, isPausedOrStopped = true, className = "MainActivity")
+                )
+            )
+        )
+
+        // 5) Multi-activity cold start: SplashActivity -> HomeActivity -> STOPPED(SplashActivity) ritardato
+        assertEquals(
+            netflix,
+            ForegroundEventResolver.resolveForeground(
+                previousPackage = null,
+                events = listOf(
+                    SimpleUsageEvent(netflix, 1000L, isResumed = true, isPausedOrStopped = false, className = "SplashActivity"),
+                    SimpleUsageEvent(netflix, 1300L, isResumed = false, isPausedOrStopped = true, className = "SplashActivity"),
+                    SimpleUsageEvent(netflix, 1350L, isResumed = true, isPausedOrStopped = false, className = "HomeActivity"),
+                    SimpleUsageEvent(netflix, 1900L, isResumed = false, isPausedOrStopped = true, className = "SplashActivity", isStopped = true)
+                )
+            )
+        )
+
+        // 5b) Stesso package, stesso timestamp: PAUSED(Splash) e RESUMED(Home) -> resta Netflix
+        assertEquals(
+            netflix,
+            ForegroundEventResolver.resolveForeground(
+                previousPackage = null,
+                events = listOf(
+                    SimpleUsageEvent(netflix, 2000L, isResumed = true, isPausedOrStopped = false, className = "HomeActivity"),
+                    SimpleUsageEvent(netflix, 2000L, isResumed = false, isPausedOrStopped = true, className = "SplashActivity")
+                )
+            )
+        )
+
+        // 5c) Eventi senza className: RESUMED -> PAUSED -> RESUMED -> STOPPED ritardato -> resta Netflix
+        assertEquals(
+            netflix,
+            ForegroundEventResolver.resolveForeground(
+                previousPackage = null,
+                events = listOf(
+                    SimpleUsageEvent(netflix, 1000L, isResumed = true, isPausedOrStopped = false),
+                    SimpleUsageEvent(netflix, 1200L, isResumed = false, isPausedOrStopped = true),
+                    SimpleUsageEvent(netflix, 1250L, isResumed = true, isPausedOrStopped = false),
+                    SimpleUsageEvent(netflix, 1800L, isResumed = false, isPausedOrStopped = true, isStopped = true)
+                )
+            )
+        )
+
+        // 6) PiP / multi-resume: Netflix in PiP + YouTube in foreground -> YouTube; ritorno a Netflix -> Netflix
+        assertEquals(
+            youtube,
+            ForegroundEventResolver.resolveForeground(
+                previousPackage = netflix,
+                events = listOf(
+                    SimpleUsageEvent(netflix, 1000L, isResumed = true, isPausedOrStopped = false, className = "PlayerActivity"),
+                    SimpleUsageEvent(youtube, 2000L, isResumed = true, isPausedOrStopped = false, className = "MainActivity")
+                )
+            )
+        )
+        assertEquals(
+            netflix,
+            ForegroundEventResolver.resolveForeground(
+                previousPackage = youtube,
+                events = listOf(
+                    SimpleUsageEvent(netflix, 1000L, isResumed = true, isPausedOrStopped = false, className = "PlayerActivity"),
+                    SimpleUsageEvent(youtube, 2000L, isResumed = true, isPausedOrStopped = false, className = "MainActivity"),
+                    SimpleUsageEvent(youtube, 3000L, isResumed = false, isPausedOrStopped = true, className = "MainActivity"),
+                    SimpleUsageEvent(netflix, 3100L, isResumed = true, isPausedOrStopped = false, className = "PlayerActivity")
+                )
+            )
+        )
+
+        // 7) SCREEN_OFF azzera le activity precedenti così un'app pre-spegnimento non risorge
+        assertNull(
+            ForegroundEventResolver.resolveForeground(
+                previousPackage = netflix,
+                events = listOf(
+                    SimpleUsageEvent(netflix, 1000L, isResumed = true, isPausedOrStopped = false, className = "HomeActivity"),
+                    SimpleUsageEvent("", 2000L, isResumed = false, isPausedOrStopped = false, isScreenOff = true)
+                )
+            )
+        )
+    }
+
+    @Test
+    fun foregroundResolverUsageStatsFallbackAndMonotonicAccounting() {
+        val launcher = "com.sec.android.app.launcher"
+        val netflix = "com.netflix.mediaclient"
+
+        // 1) queryEvents manca RESUMED(Netflix), ma queryUsageStats mostra uso recente a t=6000 (now=7000) -> Netflix
+        val fallbackPicked = ForegroundEventResolver.resolveForeground(
+            previousPackage = launcher,
+            events = listOf(
+                SimpleUsageEvent(launcher, 5000L, isResumed = true, isPausedOrStopped = false)
+            ),
+            recentUsageStats = listOf(
+                UsageStatSnapshot(launcher, 5000L),
+                UsageStatSnapshot(netflix, 6000L)
+            ),
+            nowWallMs = 7000L
+        )
+        assertEquals(netflix, fallbackPicked)
+
+        // Stabilità: al tick successivo (now=30000), con previousPackage=Netflix e nessuno nuovo evento -> resta Netflix
+        val fallbackStable = ForegroundEventResolver.resolveForeground(
+            previousPackage = netflix,
+            events = listOf(
+                SimpleUsageEvent(launcher, 5000L, isResumed = true, isPausedOrStopped = false)
+            ),
+            recentUsageStats = listOf(
+                UsageStatSnapshot(netflix, 6000L)
+            ),
+            nowWallMs = 30_000L
+        )
+        assertEquals(netflix, fallbackStable)
+
+        // 2) Netflix chiusa con PAUSED(Netflix) @ 9000: lastTimeUsed == 9000 NON la resuscita
+        assertNull(
+            ForegroundEventResolver.resolveForeground(
+                previousPackage = netflix,
+                events = listOf(
+                    SimpleUsageEvent(netflix, 9000L, isResumed = false, isPausedOrStopped = true)
+                ),
+                recentUsageStats = listOf(
+                    UsageStatSnapshot(netflix, 9000L)
+                ),
+                nowWallMs = 10_000L
+            )
+        )
+
+        // 3) Finestra vuota con stats vecchie (>15s) mantiene previousPackage
+        assertEquals(
+            "com.mojang.minecraftpe",
+            ForegroundEventResolver.resolveForeground(
+                previousPackage = "com.mojang.minecraftpe",
+                events = emptyList(),
+                recentUsageStats = listOf(
+                    UsageStatSnapshot(netflix, 1000L)
+                ),
+                nowWallMs = 30_000L
+            )
+        )
+
+        // 4) Conteggio monotono senza doppi conteggi quando cambia rilevamento via fallback
+        val acc = UsageAccumulator(initialElapsedMs = 0L)
+        acc.account(2_000L, "com.amazon.avod.thirdpartyclient", day, isManaged = true, categoryId = "film")
+        acc.account(4_000L, "com.amazon.avod.thirdpartyclient", day, isManaged = true, categoryId = "film")
+        val switched = acc.switchContext(
+            nowElapsedMs = 6_000L,
+            nextPackage = fallbackPicked,
+            nextDayKey = day,
+            prevManaged = true,
+            nowWallMs = 7_000L,
+            nextCategoryId = "film"
+        )
+        assertEquals("com.amazon.avod.thirdpartyclient", switched!!.packageName)
+        assertEquals(6, switched.seconds)
+        acc.account(8_000L, fallbackPicked, day, isManaged = true, categoryId = "film")
+        val netflixDelta = acc.flushIfReady(minWholeSeconds = 1, nowWallMs = 9_000L, force = true)
+        assertEquals(netflix, netflixDelta!!.packageName)
+        assertEquals(2, netflixDelta.seconds)
+    }
+
+    @Test
+    fun overlayStateMachineReentryAfterHomeBackgroundReturnAndDetachedOverlay() {
+        val sm = OverlayStateMachine()
+        val netflix = "com.netflix.mediaclient"
+        val prime = "com.amazon.avod.thirdpartyclient"
+        val launcher = "com.sec.android.app.launcher"
+
+        val blockedNetflix = BlockDecision(
+            blocked = true,
+            reason = BlockReason.CATEGORY_LIMIT,
+            title = "Tempo Film finito",
+            packageName = netflix,
+            categoryId = "film"
+        )
+        val blockedPrime = BlockDecision(
+            blocked = true,
+            reason = BlockReason.CATEGORY_LIMIT,
+            title = "Tempo Film finito",
+            packageName = prime,
+            categoryId = "film"
+        )
+        val allowedLauncher = BlockDecision(blocked = false, packageName = launcher)
+
+        // 1) Rientro in app bloccata dopo Home -> Show
+        assertTrue(sm.onForegroundEvaluation(netflix, blockedNetflix, isOverlayVisible = false) is OverlayAction.Show)
+        assertTrue(sm.onUserDismissToHome() is OverlayAction.Dismiss)
+        assertTrue(sm.onForegroundEvaluation(launcher, allowedLauncher, isOverlayVisible = false) is OverlayAction.Keep)
+        assertTrue(sm.onForegroundEvaluation(netflix, blockedNetflix, isOverlayVisible = false) is OverlayAction.Show)
+
+        // 2) Limite scaduto in un'altra app (Prime) -> Home -> ritorno a Netflix già in background -> Show
+        assertTrue(sm.onForegroundEvaluation(prime, blockedPrime, isOverlayVisible = true) is OverlayAction.Show)
+        assertEquals(prime, sm.activeBlockedPackage)
+        assertTrue(sm.onUserDismissToHome() is OverlayAction.Dismiss)
+        assertTrue(sm.onForegroundEvaluation(launcher, allowedLauncher, isOverlayVisible = false) is OverlayAction.Keep)
+        assertTrue(sm.onForegroundEvaluation(netflix, blockedNetflix, isOverlayVisible = false) is OverlayAction.Show)
+        assertEquals(netflix, sm.activeBlockedPackage)
+
+        // 3) Overlay rimosso esternamente mentre stato resta "bloccato" per identica decisione -> Show
+        assertTrue(sm.onForegroundEvaluation(netflix, blockedNetflix, isOverlayVisible = true) is OverlayAction.Keep)
+        assertTrue(sm.onForegroundEvaluation(netflix, blockedNetflix, isOverlayVisible = false) is OverlayAction.Show)
+
+        // 4) Overlay rimosso esternamente mentre si è su Home -> pulisce stato stantio; rientro in Netflix -> Show
+        assertTrue(sm.onForegroundEvaluation(launcher, allowedLauncher, isOverlayVisible = false) is OverlayAction.Keep)
+        assertNull(sm.activeBlockedPackage)
+        assertTrue(sm.onForegroundEvaluation(netflix, blockedNetflix, isOverlayVisible = false) is OverlayAction.Show)
     }
 }

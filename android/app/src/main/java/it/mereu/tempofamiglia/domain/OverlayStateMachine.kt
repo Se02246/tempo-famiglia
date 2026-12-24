@@ -3,12 +3,14 @@ package it.mereu.tempofamiglia.domain
 /**
  * Macchina a stati pura per l'overlay di blocco.
  *
- * Risolve il bug critico di auto-chiusura:
- * quando un'app è bloccata, un cambio di foreground verso il launcher o un'altra app
- * NON deve mai chiudere l'overlay; l'overlay resta visibile finché:
- * 1) l'utente tocca "Torna alla Home",
- * 2) il genitore concede tempo extra / azzera / cambia configurazione e quel package risulta sbloccato,
- * 3) lo schermo si spegne.
+ * Risolve sia l'auto-chiusura che il mancato ri-mostrare l'overlay:
+ * - quando un'app è bloccata, un cambio di foreground verso il launcher o un'altra app
+ *   NON chiude l'overlay finché è realmente visibile;
+ * - se l'overlay NON è più visibile (es. rimosso dal sistema o dopo Home) e l'app in foreground
+ *   è ancora bloccata, restituisce sempre [OverlayAction.Show] anche se package/motivo/categoria
+ *   coincidono con lo stato precedente;
+ * - quando l'utente tocca "Torna alla Home", lo schermo si spegne, o un genitore concede tempo extra,
+ *   l'overlay viene chiuso pulitamente.
  */
 sealed class OverlayAction {
     object Keep : OverlayAction()
@@ -22,11 +24,16 @@ class OverlayStateMachine {
     var activeDecision: BlockDecision? = null
         private set
 
-    fun onForegroundEvaluation(packageName: String, decision: BlockDecision): OverlayAction {
+    fun onForegroundEvaluation(
+        packageName: String,
+        decision: BlockDecision,
+        isOverlayVisible: Boolean = true
+    ): OverlayAction {
         if (decision.blocked) {
             val changed = activeBlockedPackage != packageName ||
                 activeDecision?.reason != decision.reason ||
-                activeDecision?.categoryId != decision.categoryId
+                activeDecision?.categoryId != decision.categoryId ||
+                !isOverlayVisible
             activeBlockedPackage = packageName
             activeDecision = decision
             return if (changed) OverlayAction.Show(decision) else OverlayAction.Keep
@@ -38,21 +45,36 @@ class OverlayStateMachine {
             clear()
             return OverlayAction.Dismiss
         }
+        // Evita stato bloccato stantio se l'overlay è già sparito e siamo su un'app consentita (es. Home)
+        if (activeBlockedPackage != null && !isOverlayVisible) {
+            clear()
+            return OverlayAction.Keep
+        }
         return OverlayAction.Keep
     }
 
-    fun onReevaluateActive(decisionForActivePackage: BlockDecision): OverlayAction {
+    fun onReevaluateActive(
+        decisionForActivePackage: BlockDecision,
+        isOverlayVisible: Boolean = true
+    ): OverlayAction {
         val pkg = activeBlockedPackage ?: return OverlayAction.Keep
-        return if (!decisionForActivePackage.blocked) {
+        if (!decisionForActivePackage.blocked) {
             clear()
-            OverlayAction.Dismiss
-        } else {
-            val updated = decisionForActivePackage.copy(packageName = pkg)
-            val changed = activeDecision?.reason != updated.reason ||
-                activeDecision?.categoryId != updated.categoryId
-            activeDecision = updated
-            if (changed) OverlayAction.Show(updated) else OverlayAction.Keep
+            return OverlayAction.Dismiss
         }
+        if (!isOverlayVisible) {
+            clear()
+            return OverlayAction.Keep
+        }
+        val updated = decisionForActivePackage.copy(packageName = pkg)
+        val changed = activeDecision?.reason != updated.reason ||
+            activeDecision?.categoryId != updated.categoryId
+        activeDecision = updated
+        return if (changed) OverlayAction.Show(updated) else OverlayAction.Keep
+    }
+
+    fun onOverlayNotVisible() {
+        clear()
     }
 
     fun onUserDismissToHome(): OverlayAction {
