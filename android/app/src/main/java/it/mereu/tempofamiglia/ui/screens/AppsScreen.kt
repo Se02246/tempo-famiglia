@@ -23,9 +23,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -37,11 +40,11 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,18 +61,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import it.mereu.tempofamiglia.R
 import it.mereu.tempofamiglia.data.AppRepository
 import it.mereu.tempofamiglia.data.InstalledAppItem
 import it.mereu.tempofamiglia.data.StoreSnapshot
 import it.mereu.tempofamiglia.domain.AppAssignmentMode
 import it.mereu.tempofamiglia.domain.CategoryAssignmentSource
 import it.mereu.tempofamiglia.domain.CategoryRule
+import it.mereu.tempofamiglia.domain.DeviceRole
+import it.mereu.tempofamiglia.domain.FamilyConfig
 import it.mereu.tempofamiglia.domain.LimitEngine
+import it.mereu.tempofamiglia.domain.LimitSliderPolicy
+import it.mereu.tempofamiglia.domain.SeedDefaults
 import it.mereu.tempofamiglia.ui.components.AppIconImage
+import it.mereu.tempofamiglia.ui.components.DetailPageHeader
+import it.mereu.tempofamiglia.ui.components.SectionHeader
 import it.mereu.tempofamiglia.ui.components.StatusBadge
 import it.mereu.tempofamiglia.ui.components.SurfaceCard
+import it.mereu.tempofamiglia.ui.components.UnifiedLimitSlider
 import it.mereu.tempofamiglia.ui.theme.TempoTheme
 import it.mereu.tempofamiglia.ui.theme.harmonizedCategoryContainer
 import it.mereu.tempofamiglia.ui.theme.parseHexColor
@@ -82,52 +95,106 @@ fun AppsScreen(
     requirePin: (() -> Unit) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val config = snapshot.config
     val ext = TempoTheme.extended
     var installedApps by remember { mutableStateOf<List<InstalledAppItem>>(emptyList()) }
     var search by remember { mutableStateOf("") }
-    var filterMode by remember { mutableIntStateOf(0) } // 0 = tutte, 1 = assegnate, 2 = con limite app
+    var filterMode by remember { mutableIntStateOf(0) } // 0 = all, 1 = categorized, 2 = app limit
     var selectedApp by remember { mutableStateOf<InstalledAppItem?>(null) }
     var showAddManual by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        installedApps = repo.loadLaunchableApps()
+    val isParentMode = snapshot.deviceRole == DeviceRole.PARENT
+    LaunchedEffect(isParentMode) {
+        installedApps = if (isParentMode) emptyList() else repo.loadLaunchableApps()
     }
 
-    val mergedApps = remember(installedApps, config) {
-        val installedMap = installedApps.associateBy { it.packageName }
-        val configuredPkgs = (
-            config.categories.flatMap { it.packages } +
-                config.appOverrides.keys +
-                config.exemptPackages
-            ).distinct()
-        val extraConfigured = configuredPkgs
-            .filterNot { installedMap.containsKey(it) }
-            .map { pkg -> InstalledAppItem(packageName = pkg, label = repo.getAppLabel(pkg), installed = false) }
-        (installedApps + extraConfigured).sortedWith(
-            compareByDescending<InstalledAppItem> {
-                LimitEngine.findCategoryForPackage(config, it.packageName) != null ||
-                    config.appOverrides.containsKey(it.packageName) ||
-                    config.exemptPackages.contains(it.packageName)
-            }.thenBy { it.label.lowercase() }
-        )
-    }
-
-    val filtered = remember(mergedApps, search, filterMode, config) {
-        val q = search.trim().lowercase()
-        mergedApps.filter { item ->
-            val cat = LimitEngine.findCategoryForPackage(config, item.packageName)
-            val hasOverride = config.appOverrides.containsKey(item.packageName)
-            val matchesFilter = when (filterMode) {
-                1 -> cat != null
-                2 -> hasOverride
-                else -> true
-            }
-            val matchesSearch = q.isEmpty() ||
-                item.label.lowercase().contains(q) ||
-                item.packageName.lowercase().contains(q)
-            matchesFilter && matchesSearch
+    val sortedInstalled = remember(installedApps, config, isParentMode) {
+        if (isParentMode) {
+            emptyList()
+        } else {
+            installedApps.sortedWith(
+                compareByDescending<InstalledAppItem> {
+                    LimitEngine.findCategoryForPackage(config, it.packageName) != null ||
+                        config.appOverrides.containsKey(it.packageName) ||
+                        config.exemptPackages.contains(it.packageName)
+                }.thenBy { it.label.lowercase() }
+            )
         }
+    }
+
+    val uninstalledApps = remember(installedApps, config, isParentMode) {
+        if (isParentMode) {
+            emptyList()
+        } else {
+            val installedSet = installedApps.map { it.packageName }.toSet()
+            SeedDefaults.uninstalledConfiguredPackages(config, installedSet)
+                .map { pkg -> InstalledAppItem(packageName = pkg, label = repo.getAppLabel(pkg), installed = false) }
+                .sortedBy { it.label.lowercase() }
+        }
+    }
+
+    val parentApps = remember(config, isParentMode, snapshot.remoteTotals, snapshot.cachedStatsReport) {
+        if (!isParentMode) {
+            emptyList()
+        } else {
+            val remotePkgs = (
+                snapshot.remoteTotals?.byPackageSeconds?.keys.orEmpty() +
+                    snapshot.cachedStatsReport?.byPackage?.keys.orEmpty()
+                )
+            val allPkgs = (
+                config.categories.flatMap { it.packages } +
+                    config.appOverrides.keys +
+                    config.exemptPackages +
+                    config.downtime.exemptPackages +
+                    remotePkgs
+                ).distinct()
+            allPkgs
+                .map { pkg -> InstalledAppItem(packageName = pkg, label = repo.getAppLabel(pkg), installed = false) }
+                .sortedWith(
+                    compareByDescending<InstalledAppItem> {
+                        LimitEngine.findCategoryForPackage(config, it.packageName) != null ||
+                            config.appOverrides.containsKey(it.packageName) ||
+                            config.exemptPackages.contains(it.packageName)
+                    }.thenBy { it.label.lowercase() }
+                )
+        }
+    }
+
+    val suggestedSeedApps = remember(installedApps, config, snapshot.dismissedSeedPackages, isParentMode) {
+        if (isParentMode) {
+            emptyList()
+        } else {
+            installedApps.mapNotNull { app ->
+                SeedDefaults.suggestedSeedCategory(config, app.packageName, snapshot.dismissedSeedPackages)
+                    ?.let { app to it }
+            }.sortedBy { it.first.label.lowercase() }
+        }
+    }
+
+    fun matchesFilterAndSearch(item: InstalledAppItem): Boolean {
+        val q = search.trim().lowercase()
+        val cat = LimitEngine.findCategoryForPackage(config, item.packageName)
+        val hasOverride = config.appOverrides.containsKey(item.packageName)
+        val matchesFilter = when (filterMode) {
+            1 -> cat != null
+            2 -> hasOverride
+            else -> true
+        }
+        val matchesSearch = q.isEmpty() ||
+            item.label.lowercase().contains(q) ||
+            item.packageName.lowercase().contains(q)
+        return matchesFilter && matchesSearch
+    }
+
+    val filteredInstalled = remember(sortedInstalled, search, filterMode, config) {
+        sortedInstalled.filter(::matchesFilterAndSearch)
+    }
+    val filteredUninstalled = remember(uninstalledApps, search, filterMode, config) {
+        uninstalledApps.filter(::matchesFilterAndSearch)
+    }
+    val filteredParent = remember(parentApps, search, filterMode, config) {
+        parentApps.filter(::matchesFilterAndSearch)
     }
 
     Scaffold(
@@ -136,9 +203,12 @@ fun AppsScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("App", style = MaterialTheme.typography.titleLarge)
+                        Text(stringResource(R.string.apps_title), style = MaterialTheme.typography.titleLarge)
                         Text(
-                            "Ogni app può appartenere a una sola categoria.",
+                            stringResource(
+                                if (isParentMode) R.string.apps_subtitle_parent
+                                else R.string.apps_subtitle_controlled
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -154,7 +224,7 @@ fun AppsScreen(
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Package")
+                        Text(stringResource(R.string.apps_add_package_btn))
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -173,11 +243,11 @@ fun AppsScreen(
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Cerca app o package name…") },
+                placeholder = { Text(stringResource(R.string.apps_search_placeholder)) },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Rounded.Search,
-                        contentDescription = "Cerca",
+                        contentDescription = stringResource(R.string.apps_search_cd),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 },
@@ -186,7 +256,7 @@ fun AppsScreen(
                         IconButton(onClick = { search = "" }) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = "Cancella ricerca"
+                                contentDescription = stringResource(R.string.apps_clear_search_cd)
                             )
                         }
                     }
@@ -203,7 +273,11 @@ fun AppsScreen(
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val filters = listOf(0 to "Tutte", 1 to "In categoria", 2 to "Limite app")
+                val filters = listOf(
+                    0 to stringResource(R.string.apps_filter_all),
+                    1 to stringResource(R.string.apps_filter_assigned),
+                    2 to stringResource(R.string.apps_filter_override)
+                )
                 filters.forEach { (mode, label) ->
                     val selected = filterMode == mode
                     FilterChip(
@@ -231,110 +305,173 @@ fun AppsScreen(
                 contentPadding = PaddingValues(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (filtered.isEmpty()) {
-                    item {
+                if (!isParentMode && search.isBlank() && filterMode == 0 && suggestedSeedApps.isNotEmpty()) {
+                    item(key = "seed_suggestions") {
                         SurfaceCard {
-                            Text(
-                                "Nessuna app trovata con questo filtro.",
-                                modifier = Modifier.padding(16.dp),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                } else {
-                    items(filtered, key = { it.packageName }) { app ->
-                        val resolved = LimitEngine.resolveCategoryStatus(config, app.packageName)
-                        val overrideMin = config.appOverrides[app.packageName]
-                        val icon = remember(app.packageName) { repo.getAppIconBitmap(app.packageName) }
-
-                        SurfaceCard(
-                            modifier = Modifier.clickable { requirePin { selectedApp = app } }
-                        ) {
-                            ListItem(
-                                leadingContent = {
-                                    AppIconImage(bitmap = icon, label = app.label, size = 40.dp)
-                                },
-                                headlineContent = {
-                                    Text(
-                                        app.label,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                supportingContent = {
-                                    Text(
-                                        buildString {
-                                            append(app.packageName)
-                                            if (!app.installed) append(" · non installata qui")
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                trailingContent = {
-                                    Column(
-                                        horizontalAlignment = Alignment.End,
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    stringResource(R.string.apps_suggested_title),
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    stringResource(R.string.apps_suggested_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                suggestedSeedApps.forEachIndexed { idx, (app, cat) ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    }
+                                    val icon = remember(app.packageName) { repo.getAppIconBitmap(app.packageName) }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        when (resolved.source) {
-                                            CategoryAssignmentSource.EXPLICIT -> {
-                                                val cat = resolved.category!!
-                                                val col = parseHexColor(cat.colorHex, MaterialTheme.colorScheme.primary)
-                                                val label = if (cat.enabled) cat.name else "${cat.name} (disatt.)"
-                                                StatusBadge(
-                                                    text = label,
-                                                    textColor = if (cat.enabled) col
-                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    backgroundColor = if (cat.enabled) harmonizedCategoryContainer(col, ext.isDark)
-                                                    else MaterialTheme.colorScheme.surfaceContainerHighest
-                                                )
-                                            }
-                                            CategoryAssignmentSource.DEFAULT -> {
-                                                val cat = resolved.category!!
-                                                val col = parseHexColor(cat.colorHex, MaterialTheme.colorScheme.primary)
-                                                StatusBadge(
-                                                    text = "${cat.name} (predef.)",
-                                                    textColor = col,
-                                                    backgroundColor = harmonizedCategoryContainer(col, ext.isDark)
-                                                )
-                                            }
-                                            CategoryAssignmentSource.DEFAULT_DISABLED -> {
-                                                val cat = resolved.category!!
-                                                StatusBadge(
-                                                    text = "${cat.name} (disatt.)",
-                                                    textColor = ext.onWarningContainer,
-                                                    backgroundColor = ext.warningContainer
-                                                )
-                                            }
-                                            CategoryAssignmentSource.EXEMPT -> {
-                                                StatusBadge(
-                                                    text = "Libera",
-                                                    textColor = ext.onSuccessContainer,
-                                                    backgroundColor = ext.successContainer
-                                                )
-                                            }
-                                            CategoryAssignmentSource.NONE -> {
-                                                StatusBadge(
-                                                    text = "Nessuna",
-                                                    textColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    backgroundColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                                                )
-                                            }
+                                        AppIconImage(bitmap = icon, label = app.label, size = 32.dp)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                app.label,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                "→ ${cat.name}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = parseHexColor(cat.colorHex, MaterialTheme.colorScheme.primary)
+                                            )
                                         }
-                                        if (overrideMin != null) {
-                                            StatusBadge(
-                                                text = "Max ${LimitEngine.formatDuration(overrideMin * 60)}",
-                                                textColor = ext.onWarningContainer,
-                                                backgroundColor = ext.warningContainer
+                                        FilledTonalButton(
+                                            onClick = {
+                                                requirePin {
+                                                    repo.setAppAssignment(app.packageName, AppAssignmentMode.Category(cat.id))
+                                                    onShowMessage(
+                                                        context.getString(
+                                                            R.string.apps_suggested_assigned_snack,
+                                                            app.label,
+                                                            cat.name
+                                                        )
+                                                    )
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            modifier = Modifier.heightIn(min = 36.dp)
+                                        ) {
+                                            Text(stringResource(R.string.apps_suggested_assign_btn))
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                requirePin { repo.dismissSeedSuggestion(app.packageName) }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = stringResource(R.string.apps_suggested_dismiss_cd),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                     }
-                                },
-                                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!isParentMode) {
+                    if (filteredInstalled.isEmpty() && filteredUninstalled.isEmpty()) {
+                        item {
+                            SurfaceCard {
+                                Text(
+                                    stringResource(R.string.apps_empty),
+                                    modifier = Modifier.padding(16.dp),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else {
+                        items(filteredInstalled, key = { it.packageName }) { app ->
+                            AppRowCard(
+                                app = app,
+                                config = config,
+                                repo = repo,
+                                isUninstalledHere = false,
+                                onClick = { requirePin { selectedApp = app } },
+                                onQuickRemove = {
+                                    requirePin {
+                                        repo.removeAppAssignment(app.packageName)
+                                        onShowMessage(
+                                            context.getString(R.string.apps_removed_assignment_snack, app.label)
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                        if (filteredUninstalled.isNotEmpty()) {
+                            item(key = "uninstalled_header") {
+                                Column(
+                                    modifier = Modifier.padding(top = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    SectionHeader(title = stringResource(R.string.apps_uninstalled_section_title))
+                                    Text(
+                                        stringResource(R.string.apps_uninstalled_section_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            items(filteredUninstalled, key = { "uninstalled:${it.packageName}" }) { app ->
+                                AppRowCard(
+                                    app = app,
+                                    config = config,
+                                    repo = repo,
+                                    isUninstalledHere = true,
+                                    onClick = { requirePin { selectedApp = app } },
+                                    onQuickRemove = {
+                                        requirePin {
+                                            repo.removeAppAssignment(app.packageName)
+                                            onShowMessage(
+                                                context.getString(R.string.apps_deleted_package_snack, app.label)
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    if (filteredParent.isEmpty()) {
+                        item {
+                            SurfaceCard {
+                                Text(
+                                    stringResource(R.string.apps_empty),
+                                    modifier = Modifier.padding(16.dp),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else {
+                        items(filteredParent, key = { it.packageName }) { app ->
+                            AppRowCard(
+                                app = app,
+                                config = config,
+                                repo = repo,
+                                isUninstalledHere = false,
+                                onClick = { requirePin { selectedApp = app } },
+                                onQuickRemove = {
+                                    requirePin {
+                                        repo.removeAppAssignment(app.packageName)
+                                        onShowMessage(
+                                            context.getString(R.string.apps_removed_assignment_snack, app.label)
+                                        )
+                                    }
+                                }
                             )
                         }
                     }
@@ -352,17 +489,34 @@ fun AppsScreen(
         }
         val defaultCat = config.defaultCategoryId?.let { id -> config.categories.firstOrNull { it.id == id } }
         val currentOverride = config.appOverrides[app.packageName]
+        val isExplicitlyConfigured = SeedDefaults.isExplicitlyConfiguredPackage(config, app.packageName)
+        val isUninstalledManual = !isParentMode && !app.installed
         AppAssignmentBottomSheet(
             app = app,
+            repo = repo,
             categories = config.categories,
             defaultCategory = defaultCat,
+            downtimeExemptCategoryIds = config.downtime.exemptCategoryIds,
             initialMode = initialMode,
             initialOverrideMinutes = currentOverride,
-            onSave = { mode, overrideMin ->
-                repo.setAppAssignment(app.packageName, mode)
-                repo.setAppOverride(app.packageName, overrideMin)
+            initialDowntimeExempt = config.downtime.exemptPackages.contains(app.packageName),
+            isExplicitlyConfigured = isExplicitlyConfigured,
+            isUninstalledManual = isUninstalledManual,
+            onSave = { mode, overrideMin, nightExempt ->
+                repo.updateAppSettings(app.packageName, mode, overrideMin, nightExempt)
                 selectedApp = null
-                onShowMessage("Impostazioni salvate per ${app.label}.")
+                onShowMessage(context.getString(R.string.apps_saved_snack, app.label))
+            },
+            onRemove = {
+                repo.removeAppAssignment(app.packageName)
+                selectedApp = null
+                onShowMessage(
+                    context.getString(
+                        if (isUninstalledManual) R.string.apps_deleted_package_snack
+                        else R.string.apps_removed_assignment_snack,
+                        app.label
+                    )
+                )
             },
             onDismiss = { selectedApp = null }
         )
@@ -370,26 +524,32 @@ fun AppsScreen(
 
     if (showAddManual) {
         var manualPkg by remember { mutableStateOf("") }
-        var manualMode by remember { mutableStateOf<AppAssignmentMode>(AppAssignmentMode.Default) }
+        var manualMode by remember {
+            mutableStateOf<AppAssignmentMode>(
+                config.categories.firstOrNull()?.let { AppAssignmentMode.Category(it.id) }
+                    ?: AppAssignmentMode.Exempt
+            )
+        }
         val defaultCat = config.defaultCategoryId?.let { id -> config.categories.firstOrNull { it.id == id } }
+        val defaultLabel = defaultCat?.name ?: stringResource(R.string.common_none)
         AlertDialog(
             onDismissRequest = { showAddManual = false },
             containerColor = TempoTheme.extended.dialogContainer,
-            title = { Text("Aggiungi package manualmente") },
+            title = { Text(stringResource(R.string.apps_manual_title)) },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        "Utile per app già installate su un altro dispositivo della famiglia (es. com.roblox.client).",
+                        stringResource(R.string.apps_manual_desc),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     OutlinedTextField(
                         value = manualPkg,
                         onValueChange = { manualPkg = it.trim() },
-                        label = { Text("Package name") },
+                        label = { Text(stringResource(R.string.apps_manual_label)) },
                         singleLine = true,
                         shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth()
@@ -402,7 +562,7 @@ fun AppsScreen(
                                 onClick = { manualMode = AppAssignmentMode.Default }
                             )
                         },
-                        headlineContent = { Text("Predefinita (${defaultCat?.name ?: "Nessuna"})") },
+                        headlineContent = { Text(stringResource(R.string.apps_manual_default, defaultLabel)) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                     )
                     ListItem(
@@ -413,7 +573,7 @@ fun AppsScreen(
                                 onClick = { manualMode = AppAssignmentMode.Exempt }
                             )
                         },
-                        headlineContent = { Text("Nessuna (sempre libera)") },
+                        headlineContent = { Text(stringResource(R.string.apps_manual_exempt)) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                     )
                     config.categories.forEach { cat ->
@@ -437,15 +597,183 @@ fun AppsScreen(
                     onClick = {
                         if (manualPkg.isNotBlank()) {
                             repo.setAppAssignment(manualPkg, manualMode)
-                            onShowMessage("Package $manualPkg aggiunto.")
+                            onShowMessage(context.getString(R.string.apps_manual_added, manualPkg))
                         }
                         showAddManual = false
                     }
-                ) { Text("Aggiungi") }
+                ) { Text(stringResource(R.string.common_add)) }
             },
             dismissButton = {
-                TextButton(onClick = { showAddManual = false }) { Text("Annulla") }
+                TextButton(onClick = { showAddManual = false }) { Text(stringResource(R.string.common_cancel)) }
             }
+        )
+    }
+}
+
+@Composable
+private fun AppRowCard(
+    app: InstalledAppItem,
+    config: FamilyConfig,
+    repo: AppRepository,
+    isUninstalledHere: Boolean,
+    onClick: () -> Unit,
+    onQuickRemove: () -> Unit
+) {
+    val ext = TempoTheme.extended
+    val resolved = LimitEngine.resolveCategoryStatus(config, app.packageName)
+    val overrideMin = config.appOverrides[app.packageName]
+    val isExplicitlyConfigured = SeedDefaults.isExplicitlyConfiguredPackage(config, app.packageName)
+    val icon = remember(app.packageName) { repo.getAppIconBitmap(app.packageName) }
+
+    SurfaceCard(
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        ListItem(
+            leadingContent = {
+                AppIconImage(bitmap = icon, label = app.label, size = 40.dp)
+            },
+            headlineContent = {
+                Text(
+                    app.label,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            supportingContent = {
+                Text(
+                    app.packageName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            trailingContent = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        when (resolved.source) {
+                            CategoryAssignmentSource.EXPLICIT -> {
+                                val cat = resolved.category!!
+                                val col = parseHexColor(cat.colorHex, MaterialTheme.colorScheme.primary)
+                                val label = if (cat.enabled) cat.name
+                                else "${cat.name} ${stringResource(R.string.common_disabled_short)}"
+                                StatusBadge(
+                                    text = label,
+                                    textColor = if (cat.enabled) col
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    backgroundColor = if (cat.enabled) harmonizedCategoryContainer(col, ext.isDark)
+                                    else MaterialTheme.colorScheme.surfaceContainerHighest
+                                )
+                            }
+                            CategoryAssignmentSource.DEFAULT -> {
+                                val cat = resolved.category!!
+                                val col = parseHexColor(cat.colorHex, MaterialTheme.colorScheme.primary)
+                                StatusBadge(
+                                    text = "${cat.name} ${stringResource(R.string.common_default_short)}",
+                                    textColor = col,
+                                    backgroundColor = harmonizedCategoryContainer(col, ext.isDark)
+                                )
+                            }
+                            CategoryAssignmentSource.DEFAULT_DISABLED -> {
+                                val cat = resolved.category!!
+                                StatusBadge(
+                                    text = "${cat.name} ${stringResource(R.string.common_disabled_short)}",
+                                    textColor = ext.onWarningContainer,
+                                    backgroundColor = ext.warningContainer
+                                )
+                            }
+                            CategoryAssignmentSource.EXEMPT -> {
+                                StatusBadge(
+                                    text = stringResource(R.string.apps_status_free),
+                                    textColor = ext.onSuccessContainer,
+                                    backgroundColor = ext.successContainer
+                                )
+                            }
+                            CategoryAssignmentSource.NONE -> {
+                                StatusBadge(
+                                    text = stringResource(R.string.common_none),
+                                    textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    backgroundColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                                )
+                            }
+                        }
+                        if (overrideMin != null) {
+                            if (overrideMin <= 0) {
+                                StatusBadge(
+                                    text = stringResource(R.string.controls_blocked_badge),
+                                    textColor = MaterialTheme.colorScheme.onErrorContainer,
+                                    backgroundColor = MaterialTheme.colorScheme.errorContainer
+                                )
+                            } else {
+                                StatusBadge(
+                                    text = stringResource(
+                                        R.string.apps_override_badge,
+                                        LimitEngine.formatDuration(overrideMin * 60)
+                                    ),
+                                    textColor = ext.onWarningContainer,
+                                    backgroundColor = ext.warningContainer
+                                )
+                            }
+                        }
+                        if (resolved.source != CategoryAssignmentSource.EXEMPT) {
+                            val exGlobal = config.globalExemptPackages.contains(app.packageName)
+                            val exDevice = config.deviceExemptPackages.contains(app.packageName)
+                            val exNightDirect = config.downtime.exemptPackages.contains(app.packageName)
+                            val exNightCat = resolved.category != null &&
+                                (resolved.source == CategoryAssignmentSource.EXPLICIT || resolved.source == CategoryAssignmentSource.DEFAULT) &&
+                                config.downtime.exemptCategoryIds.contains(resolved.category.id)
+                            if (exGlobal || exDevice) {
+                                StatusBadge(
+                                    text = stringResource(
+                                        when {
+                                            exGlobal && exDevice -> R.string.controls_cat_badge_exempt_both
+                                            exGlobal -> R.string.controls_cat_badge_exempt_global
+                                            else -> R.string.controls_cat_badge_exempt_device
+                                        }
+                                    ),
+                                    textColor = ext.onSuccessContainer,
+                                    backgroundColor = ext.successContainer
+                                )
+                            }
+                            if (exNightDirect || exNightCat) {
+                                StatusBadge(
+                                    text = stringResource(R.string.apps_badge_exempt_night),
+                                    textColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    backgroundColor = MaterialTheme.colorScheme.primaryContainer
+                                )
+                            }
+                        }
+                    }
+                    if (isExplicitlyConfigured) {
+                        IconButton(onClick = onQuickRemove) {
+                            Icon(
+                                imageVector = if (isUninstalledHere) Icons.Rounded.Delete else Icons.Rounded.Close,
+                                contentDescription = stringResource(
+                                    if (isUninstalledHere) R.string.apps_delete_package_cd
+                                    else R.string.apps_remove_assignment_cd
+                                ),
+                                tint = if (isUninstalledHere) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
         )
     }
 }
@@ -454,17 +782,25 @@ fun AppsScreen(
 @Composable
 private fun AppAssignmentBottomSheet(
     app: InstalledAppItem,
+    repo: AppRepository,
     categories: List<CategoryRule>,
     defaultCategory: CategoryRule?,
+    downtimeExemptCategoryIds: Set<String>,
     initialMode: AppAssignmentMode,
     initialOverrideMinutes: Int?,
-    onSave: (AppAssignmentMode, Int?) -> Unit,
+    initialDowntimeExempt: Boolean,
+    isExplicitlyConfigured: Boolean,
+    isUninstalledManual: Boolean,
+    onSave: (AppAssignmentMode, Int?, Boolean) -> Unit,
+    onRemove: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var chosenMode by remember { mutableStateOf(initialMode) }
-    var hasOverride by remember { mutableStateOf(initialOverrideMinutes != null) }
-    var overrideMinutes by remember { mutableIntStateOf(initialOverrideMinutes ?: 30) }
+    var overrideMinutes by remember { mutableStateOf<Int?>(LimitSliderPolicy.normalizeStoredLimit(initialOverrideMinutes)) }
+    var nightExempt by remember { mutableStateOf(initialDowntimeExempt) }
+    val appIcon = remember(app.packageName) { repo.getAppIconBitmap(app.packageName) }
+    val ext = TempoTheme.extended
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -480,26 +816,34 @@ private fun AppAssignmentBottomSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(app.label, style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    app.packageName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            DetailPageHeader(
+                breadcrumb = stringResource(R.string.breadcrumb_apps, app.label),
+                title = app.label,
+                subtitle = stringResource(R.string.detail_subtitle_app_edit),
+                icon = { AppIconImage(bitmap = appIcon, label = app.label, size = 56.dp) },
+                scopeBadge = stringResource(R.string.scope_all_devices),
+                extraContent = {
+                    Text(
+                        app.packageName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text(
-                "Categoria assegnata",
+                stringResource(R.string.apps_sheet_category_title),
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
 
             val defaultSubtitle = when {
-                defaultCategory == null -> "Segue: Nessuna"
-                !defaultCategory.enabled -> "Segue: ${defaultCategory.name} (disattiva)"
-                else -> "Segue: ${defaultCategory.name}"
+                defaultCategory == null -> stringResource(R.string.apps_sheet_follows_none)
+                !defaultCategory.enabled -> stringResource(R.string.apps_sheet_follows_disabled, defaultCategory.name)
+                else -> stringResource(R.string.apps_sheet_follows, defaultCategory.name)
             }
             Column {
                 ListItem(
@@ -510,7 +854,7 @@ private fun AppAssignmentBottomSheet(
                             onClick = { chosenMode = AppAssignmentMode.Default }
                         )
                     },
-                    headlineContent = { Text("Predefinita") },
+                    headlineContent = { Text(stringResource(R.string.apps_sheet_default_title)) },
                     supportingContent = { Text(defaultSubtitle) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                 )
@@ -522,8 +866,8 @@ private fun AppAssignmentBottomSheet(
                             onClick = { chosenMode = AppAssignmentMode.Exempt }
                         )
                     },
-                    headlineContent = { Text("Nessuna (sempre libera)") },
-                    supportingContent = { Text("Esentata anche dalla categoria predefinita.") },
+                    headlineContent = { Text(stringResource(R.string.apps_manual_exempt)) },
+                    supportingContent = { Text(stringResource(R.string.apps_sheet_exempt_desc)) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                 )
                 categories.forEach { cat ->
@@ -536,51 +880,126 @@ private fun AppAssignmentBottomSheet(
                                 onClick = { chosenMode = mode }
                             )
                         },
-                        headlineContent = { Text(cat.name + if (!cat.enabled) " (disattiva)" else "") },
+                        headlineContent = {
+                            Text(
+                                if (cat.enabled) cat.name
+                                else "${cat.name} ${stringResource(R.string.common_disabled_paren)}"
+                            )
+                        },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                     )
                 }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(stringResource(R.string.apps_sheet_override_title), style = MaterialTheme.typography.titleSmall)
+                Text(
+                    stringResource(R.string.apps_sheet_override_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            UnifiedLimitSlider(
+                limitMinutes = overrideMinutes,
+                onLimitChange = { overrideMinutes = it },
+                unlimitedLabel = stringResource(R.string.limit_slider_app_unlimited)
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            val effectiveCategory = when (val m = chosenMode) {
+                is AppAssignmentMode.Category -> categories.firstOrNull { it.id == m.categoryId }
+                is AppAssignmentMode.Default -> defaultCategory?.takeIf { it.enabled }
+                is AppAssignmentMode.Exempt -> null
+            }
+            val isAlwaysFree = chosenMode is AppAssignmentMode.Exempt
+            val exemptViaCategory = !isAlwaysFree && effectiveCategory != null &&
+                downtimeExemptCategoryIds.contains(effectiveCategory.id)
+            Text(
+                stringResource(R.string.apps_sheet_night_exempt_header),
+                style = MaterialTheme.typography.titleSmall
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Limite singola app", style = MaterialTheme.typography.titleSmall)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            stringResource(R.string.apps_sheet_night_exempt_title),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        when {
+                            isAlwaysFree || nightExempt -> StatusBadge(
+                                text = stringResource(R.string.apps_sheet_night_exempt_badge),
+                                textColor = ext.onSuccessContainer,
+                                backgroundColor = ext.successContainer
+                            )
+                            exemptViaCategory -> StatusBadge(
+                                text = stringResource(R.string.apps_sheet_night_exempt_badge_cat),
+                                textColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                backgroundColor = MaterialTheme.colorScheme.primaryContainer
+                            )
+                        }
+                    }
                     Text(
-                        "Si applica in modo indipendente dalla categoria.",
+                        when {
+                            isAlwaysFree -> stringResource(R.string.apps_sheet_night_exempt_always_free)
+                            exemptViaCategory -> stringResource(
+                                R.string.apps_sheet_night_exempt_via_category,
+                                effectiveCategory!!.name
+                            )
+                            nightExempt -> stringResource(R.string.apps_sheet_night_exempt_active_desc)
+                            else -> stringResource(R.string.apps_sheet_night_exempt_inactive_desc)
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Spacer(Modifier.width(12.dp))
-                Switch(checked = hasOverride, onCheckedChange = { hasOverride = it })
-            }
-
-            if (hasOverride) {
-                Text(
-                    "Massimo: ${LimitEngine.formatDuration(overrideMinutes * 60)}/giorno",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Slider(
-                    value = overrideMinutes.toFloat().coerceIn(5f, 240f),
-                    onValueChange = { overrideMinutes = ((it / 5f).toInt() * 5).coerceIn(5, 240) },
-                    valueRange = 5f..240f
+                Switch(
+                    checked = isAlwaysFree || nightExempt,
+                    enabled = !isAlwaysFree,
+                    onCheckedChange = { nightExempt = it }
                 )
             }
 
             Spacer(Modifier.height(4.dp))
             Button(
-                onClick = { onSave(chosenMode, if (hasOverride) overrideMinutes else null) },
+                onClick = { onSave(chosenMode, overrideMinutes, nightExempt) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
             ) {
-                Text("Salva")
+                Text(stringResource(R.string.common_save))
+            }
+            if (isExplicitlyConfigured) {
+                OutlinedButton(
+                    onClick = onRemove,
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Delete,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        stringResource(
+                            if (isUninstalledManual) R.string.apps_sheet_delete_package
+                            else R.string.apps_sheet_remove_assignment
+                        )
+                    )
+                }
             }
             TextButton(
                 onClick = onDismiss,
@@ -588,7 +1007,7 @@ private fun AppAssignmentBottomSheet(
                     .align(Alignment.CenterHorizontally)
                     .heightIn(min = 48.dp)
             ) {
-                Text("Annulla")
+                Text(stringResource(R.string.common_cancel))
             }
         }
     }

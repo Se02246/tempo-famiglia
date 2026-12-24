@@ -1,6 +1,7 @@
 package it.mereu.tempofamiglia.domain
 
 import java.util.UUID
+import kotlin.math.max
 
 enum class BlockReason {
     NONE,
@@ -16,6 +17,28 @@ sealed class DeviceLimitMode {
     object Unlimited : DeviceLimitMode()
     data class Minutes(val minutes: Int) : DeviceLimitMode()
 }
+
+enum class DeviceLimitSource {
+    GENERAL_DEVICE_DEFAULT,
+    GENERAL_DEVICE_PER_DAY,
+    GENERAL_GLOBAL_FALLBACK,
+    GENERAL_UNLIMITED,
+    CUSTOM_DEVICE,
+    UNLIMITED_DEVICE
+}
+
+data class ResolvedDeviceLimit(
+    /** Limite effettivo di questo dispositivo in minuti (incluso extra di oggi); null se nessun limite per singolo dispositivo. */
+    val effectiveDeviceMinutes: Int?,
+    /** Base giornaliera prima degli extra di oggi per questo dispositivo; null se illimitato sul dispositivo. */
+    val baseDeviceMinutes: Int?,
+    /** Minuti extra concessi oggi a questo dispositivo. */
+    val extraDeviceMinutes: Int,
+    /** Limite giornaliero totale effettivo (somma tutti i dispositivi) oggi, se impostato. */
+    val effectiveGlobalMinutes: Int?,
+    /** Provenienza del valore effettivo risultante. */
+    val source: DeviceLimitSource
+)
 
 sealed class ExtraTimeTarget {
     object Global : ExtraTimeTarget()
@@ -62,7 +85,8 @@ data class DowntimeRule(
     val endMinutes: Int = 7 * 60 + 30,
     /** ISO days 1..7 */
     val daysOfWeek: Set<Int> = setOf(1, 2, 3, 4, 5, 6, 7),
-    val exemptCategoryIds: Set<String> = emptySet()
+    val exemptCategoryIds: Set<String> = emptySet(),
+    val exemptPackages: Set<String> = emptySet()
 )
 
 data class DailyAdjustment(
@@ -71,18 +95,36 @@ data class DailyAdjustment(
     val extraByDeviceMinutes: Map<String, Int> = emptyMap()
 )
 
+data class LimitExemptions(
+    val categoryIds: Set<String> = emptySet(),
+    val packages: Set<String> = emptySet()
+) {
+    val isEmpty: Boolean
+        get() = categoryIds.isEmpty() && packages.isEmpty()
+}
+
 data class FamilyConfig(
-    val childName: String = "Bambina",
+    val childName: String = "Profilo",
     val avatarColorHex: String = "#1A73E8",
     val warningThresholdMinutes: Int = 10,
     /** null = illimitato (somma tra tutti i dispositivi) */
     val globalDailyLimitMinutes: Int? = null,
+    /** categorie esenti dal limite giornaliero totale */
+    val globalExemptCategoryIds: Set<String> = emptySet(),
+    /** singole app esenti dal limite giornaliero totale */
+    val globalExemptPackages: Set<String> = emptySet(),
     /** null = illimitato (limite predefinito uguale per ogni singolo dispositivo) */
     val deviceDailyLimitMinutes: Int? = null,
     /** varianti per giorno della settimana (ISO 1..7) del limite predefinito per dispositivo */
     val devicePerDayLimits: Map<Int, Int?> = emptyMap(),
     /** chiave assente = usa predefinito; chiave con null = questo dispositivo illimitato; chiave con Int = minuti */
     val deviceLimitOverrides: Map<String, Int?> = emptyMap(),
+    /** categorie esenti dal limite generale per dispositivo */
+    val deviceExemptCategoryIds: Set<String> = emptySet(),
+    /** singole app esenti dal limite generale per dispositivo */
+    val deviceExemptPackages: Set<String> = emptySet(),
+    /** chiave assente = eredita esenzioni generali dispositivo; chiave presente = override esplicito per quel dispositivo (anche vuoto) */
+    val deviceExemptionsByDevice: Map<String, LimitExemptions> = emptyMap(),
     /** null = Nessuna (comportamento predefinito per le app nuove o senza categoria) */
     val defaultCategoryId: String? = null,
     /** package esplicitamente impostati su "Nessuna" (sempre liberi dalla predefinita) */
@@ -123,7 +165,8 @@ data class DeviceInfo(
     val appVersion: String = "",
     val permissions: PermissionSnapshot = PermissionSnapshot(),
     val revokedPermissions: List<String> = emptyList(),
-    val todaySeconds: Int = 0
+    val todaySeconds: Int = 0,
+    val role: DeviceRole = DeviceRole.CHILD
 )
 
 data class PermissionSnapshot(
@@ -175,7 +218,8 @@ data class RemoteTotals(
     val totalSeconds: Int = 0,
     val byPackageSeconds: Map<String, Int> = emptyMap(),
     val byDeviceSeconds: Map<String, Int> = emptyMap(),
-    val byDeviceCategorySeconds: Map<String, Map<String, Int>> = emptyMap()
+    val byDeviceCategorySeconds: Map<String, Map<String, Int>> = emptyMap(),
+    val byDevicePackageSeconds: Map<String, Map<String, Int>> = emptyMap()
 )
 
 data class DailySummary(
@@ -195,7 +239,10 @@ data class DailySummary(
     val byPackage: Map<String, PackageTotal>,
     val byDeviceSeconds: Map<String, Int>,
     val blockedCategories: Set<String>,
-    val blockedPackages: Set<String>
+    val blockedPackages: Set<String>,
+    val globalCountedSeconds: Int = totalSeconds,
+    val currentDeviceCountedSeconds: Int = currentDeviceUsedSeconds,
+    val byDeviceCountedSeconds: Map<String, Int> = byDeviceSeconds
 )
 
 data class HistoryDay(
@@ -215,7 +262,9 @@ data class BlockDecision(
     val usedSeconds: Int = 0,
     val limitSeconds: Int? = null,
     val remainingSeconds: Int? = null,
-    val warning: Boolean = false
+    val warning: Boolean = false,
+    val downtimeStartMinutes: Int? = null,
+    val downtimeEndMinutes: Int? = null
 )
 
 object SeedDefaults {
@@ -232,50 +281,230 @@ object SeedDefaults {
 
     val CATEGORY_ICONS = listOf(
         "games" to "Giochi",
-        "film" to "Film",
+        "film" to "Intrattenimento",
         "video" to "Video",
         "music" to "Musica",
         "book" to "Lettura",
         "study" to "Studio",
         "social" to "Social",
+        "utility" to "Utility",
         "other" to "Altro"
     )
 
-    fun defaultCategories(): List<CategoryRule> = listOf(
-        CategoryRule(
-            id = "giochi",
-            name = "Giochi",
-            icon = "games",
-            colorHex = "#1A73E8",
-            enabled = true,
-            dailyLimitMinutes = 60,
-            packages = listOf(
-                "com.epicgames.fortnite",
-                "com.mojang.minecraftpe",
-                "com.roblox.client"
-            )
+    private val LEGACY_FILM_PACKAGES = listOf(
+        "com.netflix.mediaclient",
+        "com.amazon.avod.thirdpartyclient"
+    )
+
+    val SEED_PACKAGES_BY_CATEGORY: Map<String, List<String>> = mapOf(
+        "giochi" to listOf(
+            "com.epicgames.fortnite",
+            "com.mojang.minecraftpe",
+            "com.roblox.client"
         ),
-        CategoryRule(
-            id = "film",
-            name = "Film",
-            icon = "film",
-            colorHex = "#E37400",
-            enabled = true,
-            dailyLimitMinutes = 180,
-            packages = listOf(
-                "com.netflix.mediaclient",
-                "com.amazon.avod.thirdpartyclient"
-            )
+        "intrattenimento" to listOf(
+            "com.google.android.youtube",
+            "com.netflix.mediaclient",
+            "com.amazon.avod.thirdpartyclient",
+            "com.disney.disneyplus"
+        ),
+        "social" to listOf(
+            "com.instagram.android",
+            "com.facebook.katana",
+            "com.instagram.barcelona",
+            "com.zhiliaoapp.musically",
+            "com.twitter.android"
+        ),
+        "utility" to listOf(
+            "com.whatsapp",
+            "com.google.android.calculator",
+            "com.sec.android.app.popupcalculator",
+            "com.google.android.dialer",
+            "com.samsung.android.dialer",
+            "com.google.android.apps.messaging",
+            "com.samsung.android.messaging",
+            "com.android.settings",
+            "com.samsung.android.settings",
+            "com.google.android.deskclock",
+            "com.sec.android.app.clockpackage",
+            "com.google.android.GoogleCamera",
+            "com.sec.android.app.camera",
+            "com.android.camera2"
         )
     )
 
-    fun defaultConfig(nowMs: Long = System.currentTimeMillis(), deviceId: String = "local"): FamilyConfig =
+    fun knownSeedCategoryId(packageName: String): String? =
+        SEED_PACKAGES_BY_CATEGORY.entries.firstOrNull { (_, pkgs) -> packageName in pkgs }?.key
+
+    fun isSeedPackageForCategory(categoryId: String, packageName: String): Boolean =
+        SEED_PACKAGES_BY_CATEGORY[categoryId]?.contains(packageName) == true ||
+            (categoryId == "film" && LEGACY_FILM_PACKAGES.contains(packageName))
+
+    fun defaultCategories(
+        useEnglishNames: Boolean = false,
+        installedPackages: Set<String>? = null
+    ): List<CategoryRule> {
+        fun pkgsFor(catId: String): List<String> {
+            val all = SEED_PACKAGES_BY_CATEGORY[catId].orEmpty()
+            return if (installedPackages == null) all else all.filter { it in installedPackages }
+        }
+        return listOf(
+            CategoryRule(
+                id = "giochi",
+                name = if (useEnglishNames) "Games" else "Giochi",
+                icon = "games",
+                colorHex = "#1A73E8",
+                enabled = true,
+                dailyLimitMinutes = null,
+                packages = pkgsFor("giochi")
+            ),
+            CategoryRule(
+                id = "intrattenimento",
+                name = if (useEnglishNames) "Entertainment" else "Intrattenimento",
+                icon = "film",
+                colorHex = "#E37400",
+                enabled = true,
+                dailyLimitMinutes = null,
+                packages = pkgsFor("intrattenimento")
+            ),
+            CategoryRule(
+                id = "social",
+                name = "Social",
+                icon = "social",
+                colorHex = "#9334E6",
+                enabled = true,
+                dailyLimitMinutes = null,
+                packages = pkgsFor("social")
+            ),
+            CategoryRule(
+                id = "utility",
+                name = "Utility",
+                icon = "utility",
+                colorHex = "#1E8E3E",
+                enabled = true,
+                dailyLimitMinutes = null,
+                packages = pkgsFor("utility")
+            )
+        )
+    }
+
+    /**
+     * Rimuove in modo sicuro le voci seed fantasma non installate e mai modificate dall'utente.
+     * Preserva sempre package installati, aggiunte manuali, package spostati in altre categorie,
+     * package con override per app e package con utilizzo registrato.
+     */
+    fun cleanupGhostSeedPackages(
+        config: FamilyConfig,
+        installedPackages: Set<String>,
+        knownUsedPackages: Set<String> = emptySet(),
+        nowMs: Long = config.updatedAtMs,
+        deviceId: String = config.updatedByDeviceId
+    ): FamilyConfig {
+        if (installedPackages.isEmpty()) return config
+        var changed = false
+        val nextCategories = config.categories.map { cat ->
+            val filtered = cat.packages.filterNot { pkg ->
+                isSeedPackageForCategory(cat.id, pkg) &&
+                    pkg !in installedPackages &&
+                    !config.appOverrides.containsKey(pkg) &&
+                    pkg !in knownUsedPackages
+            }
+            if (filtered.size != cat.packages.size) {
+                changed = true
+                cat.copy(packages = filtered)
+            } else {
+                cat
+            }
+        }
+        if (!changed) return config
+        return config.copy(
+            categories = nextCategories,
+            updatedAtMs = max(nowMs, config.updatedAtMs + 1L),
+            updatedByDeviceId = deviceId
+        )
+    }
+
+    fun suggestedSeedCategory(
+        config: FamilyConfig,
+        packageName: String,
+        dismissedPackages: Set<String> = emptySet()
+    ): CategoryRule? {
+        if (packageName.isBlank()) return null
+        if (packageName in dismissedPackages) return null
+        if (config.categories.any { it.packages.contains(packageName) }) return null
+        if (config.exemptPackages.contains(packageName)) return null
+        val catId = knownSeedCategoryId(packageName) ?: return null
+        return config.categories.firstOrNull { it.id == catId }
+    }
+
+    fun isExplicitlyConfiguredPackage(config: FamilyConfig, packageName: String): Boolean =
+        config.categories.any { it.packages.contains(packageName) } ||
+            config.exemptPackages.contains(packageName) ||
+            config.appOverrides.containsKey(packageName)
+
+    fun uninstalledConfiguredPackages(
+        config: FamilyConfig,
+        installedPackages: Set<String>
+    ): List<String> =
+        (config.categories.flatMap { it.packages } +
+            config.appOverrides.keys +
+            config.exemptPackages)
+            .distinct()
+            .filterNot { it in installedPackages }
+
+    /**
+     * Migra `film` -> `intrattenimento` SOLO se corrisponde esattamente al vecchio seed
+     * non modificato. Non sovrascrive mai scelte, limiti, icone o app personalizzate.
+     */
+    fun migrateLegacyFilmCategory(
+        config: FamilyConfig,
+        useEnglishNames: Boolean = false
+    ): FamilyConfig {
+        if (config.categories.any { it.id == "intrattenimento" }) return config
+        if (config.defaultCategoryId == "film") return config
+        if (config.downtime.exemptCategoryIds.contains("film")) return config
+        if (config.globalExemptCategoryIds.contains("film")) return config
+        if (config.deviceExemptCategoryIds.contains("film")) return config
+        if (config.deviceExemptionsByDevice.values.any { it.categoryIds.contains("film") }) return config
+
+        val legacyIdx = config.categories.indexOfFirst { it.id == "film" }
+        if (legacyIdx < 0) return config
+
+        val cat = config.categories[legacyIdx]
+        val isUnmodifiedSeed =
+            cat.name == "Film" &&
+                cat.icon == "film" &&
+                cat.colorHex.equals("#E37400", ignoreCase = true) &&
+                cat.enabled &&
+                cat.dailyLimitMinutes == 180 &&
+                cat.perDayLimits.isEmpty() &&
+                cat.packages == LEGACY_FILM_PACKAGES
+
+        if (!isUnmodifiedSeed) return config
+
+        val migrated = cat.copy(
+            id = "intrattenimento",
+            name = if (useEnglishNames) "Entertainment" else "Intrattenimento"
+        )
+        val nextCategories = config.categories.toMutableList().apply { set(legacyIdx, migrated) }
+        return config.copy(categories = nextCategories)
+    }
+
+    fun defaultConfig(
+        nowMs: Long = System.currentTimeMillis(),
+        deviceId: String = "local",
+        useEnglishNames: Boolean = false,
+        installedPackages: Set<String>? = null
+    ): FamilyConfig =
         FamilyConfig(
-            childName = "Bambina",
+            childName = if (useEnglishNames) "Profile" else "Profilo",
             avatarColorHex = "#1A73E8",
             warningThresholdMinutes = 10,
             globalDailyLimitMinutes = null,
-            categories = defaultCategories(),
+            categories = defaultCategories(
+                useEnglishNames = useEnglishNames,
+                installedPackages = installedPackages
+            ),
             appOverrides = emptyMap(),
             downtime = DowntimeRule(),
             dailyAdjustments = emptyMap(),

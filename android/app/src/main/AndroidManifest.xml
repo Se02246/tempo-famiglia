@@ -51,7 +51,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Monitoraggio locale del tempo di utilizzo delle app per categoria (controllo genitori nel profilo secondario)" />
+                android:value="Monitoraggio locale del tempo di utilizzo delle app per categoria" />
         </service>
 
         <receiver

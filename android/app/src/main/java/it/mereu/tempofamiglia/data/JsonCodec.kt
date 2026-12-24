@@ -6,10 +6,14 @@ import it.mereu.tempofamiglia.domain.DailyAdjustment
 import it.mereu.tempofamiglia.domain.DailyUsageRecord
 import it.mereu.tempofamiglia.domain.DayStatsEntry
 import it.mereu.tempofamiglia.domain.DeviceInfo
+import it.mereu.tempofamiglia.domain.DeviceRole
 import it.mereu.tempofamiglia.domain.DeviceStatsEntry
 import it.mereu.tempofamiglia.domain.DowntimeRule
 import it.mereu.tempofamiglia.domain.FamilyConfig
 import it.mereu.tempofamiglia.domain.HistoryDay
+import it.mereu.tempofamiglia.domain.LimitExemptions
+import it.mereu.tempofamiglia.domain.LimitSliderPolicy
+import it.mereu.tempofamiglia.domain.ManagedGroup
 import it.mereu.tempofamiglia.domain.PackageStatsEntry
 import it.mereu.tempofamiglia.domain.PermissionSnapshot
 import it.mereu.tempofamiglia.domain.RemoteTotals
@@ -29,6 +33,12 @@ object JsonCodec {
         } else {
             put("globalDailyLimitMinutes", config.globalDailyLimitMinutes)
         }
+        put("globalExemptCategoryIds", JSONArray().apply {
+            config.globalExemptCategoryIds.sorted().forEach { put(it) }
+        })
+        put("globalExemptPackages", JSONArray().apply {
+            config.globalExemptPackages.sorted().forEach { put(it) }
+        })
         if (config.deviceDailyLimitMinutes == null) {
             put("deviceDailyLimitMinutes", JSONObject.NULL)
         } else {
@@ -42,6 +52,24 @@ object JsonCodec {
         put("deviceLimitOverrides", JSONObject().apply {
             config.deviceLimitOverrides.forEach { (devId, mins) ->
                 if (mins == null) put(devId, JSONObject.NULL) else put(devId, mins)
+            }
+        })
+        put("deviceExemptCategoryIds", JSONArray().apply {
+            config.deviceExemptCategoryIds.sorted().forEach { put(it) }
+        })
+        put("deviceExemptPackages", JSONArray().apply {
+            config.deviceExemptPackages.sorted().forEach { put(it) }
+        })
+        put("deviceExemptionsByDevice", JSONObject().apply {
+            config.deviceExemptionsByDevice.forEach { (devId, ex) ->
+                put(devId, JSONObject().apply {
+                    put("categoryIds", JSONArray().apply {
+                        ex.categoryIds.sorted().forEach { put(it) }
+                    })
+                    put("packages", JSONArray().apply {
+                        ex.packages.sorted().forEach { put(it) }
+                    })
+                })
             }
         })
         if (config.defaultCategoryId == null) {
@@ -103,6 +131,7 @@ object JsonCodec {
         put("endMinutes", dt.endMinutes)
         put("daysOfWeek", JSONArray().apply { dt.daysOfWeek.sorted().forEach { put(it) } })
         put("exemptCategoryIds", JSONArray().apply { dt.exemptCategoryIds.sorted().forEach { put(it) } })
+        put("exemptPackages", JSONArray().apply { dt.exemptPackages.sorted().forEach { put(it) } })
     }
 
     fun configFromJson(obj: JSONObject): FamilyConfig {
@@ -170,12 +199,19 @@ object JsonCodec {
                 val id = exemptArr.optString(i, "")
                 if (id.isNotEmpty()) exempt.add(id)
             }
+            val exemptPkgsArr = dtObj.optJSONArray("exemptPackages") ?: JSONArray()
+            val exemptPkgs = mutableSetOf<String>()
+            for (i in 0 until exemptPkgsArr.length()) {
+                val pkg = exemptPkgsArr.optString(i, "").trim()
+                if (pkg.isNotEmpty()) exemptPkgs.add(pkg)
+            }
             DowntimeRule(
                 enabled = dtObj.optBoolean("enabled", false),
                 startMinutes = dtObj.optInt("startMinutes", 21 * 60),
                 endMinutes = dtObj.optInt("endMinutes", 7 * 60 + 30),
                 daysOfWeek = if (days.isEmpty()) setOf(1, 2, 3, 4, 5, 6, 7) else days,
-                exemptCategoryIds = exempt
+                exemptCategoryIds = exempt,
+                exemptPackages = exemptPkgs
             )
         } else {
             DowntimeRule()
@@ -251,25 +287,63 @@ object JsonCodec {
                 if (p.isNotEmpty()) add(p)
             }
         }
-        val validDefaultCatId = defaultCatId?.takeIf { id -> categories.any { it.id == id } }
+        val validCategoryIds = categories.map { it.id }.toSet()
+        val validDefaultCatId = defaultCatId?.takeIf { it in validCategoryIds }
         val explicitPkgs = categories.flatMap { it.packages }.toSet()
 
-        return FamilyConfig(
-            childName = obj.optString("childName", "Bambina"),
-            avatarColorHex = obj.optString("avatarColorHex", "#1A73E8"),
-            warningThresholdMinutes = obj.optInt("warningThresholdMinutes", 10).coerceIn(1, 120),
-            globalDailyLimitMinutes = if (obj.isNull("globalDailyLimitMinutes")) null else obj.optInt("globalDailyLimitMinutes"),
-            deviceDailyLimitMinutes = if (!obj.has("deviceDailyLimitMinutes") || obj.isNull("deviceDailyLimitMinutes")) null else obj.optInt("deviceDailyLimitMinutes").coerceAtLeast(0),
-            devicePerDayLimits = devPerDay,
-            deviceLimitOverrides = devOverrides,
-            defaultCategoryId = validDefaultCatId,
-            exemptPackages = exemptPackages - explicitPkgs,
-            categories = categories,
-            appOverrides = appOverrides,
-            downtime = downtime,
-            dailyAdjustments = dailyAdjustments,
-            updatedAtMs = obj.optLong("updatedAtMs", 0L),
-            updatedByDeviceId = obj.optString("updatedByDeviceId", "local")
+        fun parseStringSet(arr: JSONArray?): Set<String> {
+            if (arr == null) return emptySet()
+            return buildSet {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i, "").trim()
+                    if (s.isNotEmpty()) add(s)
+                }
+            }
+        }
+
+        val globalExemptCategoryIds = parseStringSet(obj.optJSONArray("globalExemptCategoryIds")).filter { it in validCategoryIds }.toSet()
+        val globalExemptPackages = parseStringSet(obj.optJSONArray("globalExemptPackages"))
+        val deviceExemptCategoryIds = parseStringSet(obj.optJSONArray("deviceExemptCategoryIds")).filter { it in validCategoryIds }.toSet()
+        val deviceExemptPackages = parseStringSet(obj.optJSONArray("deviceExemptPackages"))
+
+        // Distingue chiave assente (= eredita esenzioni generali) da chiave presente (anche con liste vuote)
+        val byDevExemptObj = obj.optJSONObject("deviceExemptionsByDevice")
+        val deviceExemptionsByDevice = mutableMapOf<String, LimitExemptions>()
+        if (byDevExemptObj != null) {
+            val keys = byDevExemptObj.keys()
+            while (keys.hasNext()) {
+                val devId = keys.next().trim()
+                if (devId.isEmpty()) continue
+                val inner = byDevExemptObj.optJSONObject(devId) ?: continue
+                val catIds = parseStringSet(inner.optJSONArray("categoryIds")).filter { it in validCategoryIds }.toSet()
+                val pkgs = parseStringSet(inner.optJSONArray("packages"))
+                deviceExemptionsByDevice[devId] = LimitExemptions(categoryIds = catIds, packages = pkgs)
+            }
+        }
+
+        return LimitSliderPolicy.migrateConfig(
+            FamilyConfig(
+                childName = obj.optString("childName", "Profilo"),
+                avatarColorHex = obj.optString("avatarColorHex", "#1A73E8"),
+                warningThresholdMinutes = obj.optInt("warningThresholdMinutes", 10).coerceIn(1, 120),
+                globalDailyLimitMinutes = if (obj.isNull("globalDailyLimitMinutes")) null else obj.optInt("globalDailyLimitMinutes"),
+                globalExemptCategoryIds = globalExemptCategoryIds,
+                globalExemptPackages = globalExemptPackages,
+                deviceDailyLimitMinutes = if (!obj.has("deviceDailyLimitMinutes") || obj.isNull("deviceDailyLimitMinutes")) null else obj.optInt("deviceDailyLimitMinutes").coerceAtLeast(0),
+                devicePerDayLimits = devPerDay,
+                deviceLimitOverrides = devOverrides,
+                deviceExemptCategoryIds = deviceExemptCategoryIds,
+                deviceExemptPackages = deviceExemptPackages,
+                deviceExemptionsByDevice = deviceExemptionsByDevice,
+                defaultCategoryId = validDefaultCatId,
+                exemptPackages = exemptPackages - explicitPkgs,
+                categories = categories,
+                appOverrides = appOverrides,
+                downtime = downtime,
+                dailyAdjustments = dailyAdjustments,
+                updatedAtMs = obj.optLong("updatedAtMs", 0L),
+                updatedByDeviceId = obj.optString("updatedByDeviceId", "local")
+            )
         )
     }
 
@@ -508,6 +582,13 @@ object JsonCodec {
                 })
             }
         })
+        put("byDevicePackageSeconds", JSONObject().apply {
+            rt.byDevicePackageSeconds.forEach { (devId, map) ->
+                put(devId, JSONObject().apply {
+                    map.forEach { (pkg, secs) -> put(pkg, secs) }
+                })
+            }
+        })
     }
 
     fun remoteTotalsFromCacheJson(obj: JSONObject): RemoteTotals {
@@ -542,6 +623,21 @@ object JsonCodec {
                 byDevCat[devId] = map
             }
         }
+        val byDevPkg = mutableMapOf<String, Map<String, Int>>()
+        obj.optJSONObject("byDevicePackageSeconds")?.let { dp ->
+            val keys = dp.keys()
+            while (keys.hasNext()) {
+                val devId = keys.next()
+                val inner = dp.optJSONObject(devId) ?: continue
+                val map = mutableMapOf<String, Int>()
+                val ik = inner.keys()
+                while (ik.hasNext()) {
+                    val pkg = ik.next()
+                    map[pkg] = inner.optInt(pkg, 0)
+                }
+                byDevPkg[devId] = map
+            }
+        }
         return RemoteTotals(
             dayKey = obj.optString("dayKey", ""),
             resetVersion = obj.optInt("resetVersion", 0),
@@ -549,7 +645,8 @@ object JsonCodec {
             totalSeconds = obj.optInt("totalSeconds", 0),
             byPackageSeconds = byPkg,
             byDeviceSeconds = byDev,
-            byDeviceCategorySeconds = byDevCat
+            byDeviceCategorySeconds = byDevCat,
+            byDevicePackageSeconds = byDevPkg
         )
     }
 
@@ -565,6 +662,7 @@ object JsonCodec {
         }
         val byDev = mutableMapOf<String, Int>()
         val byDevCat = mutableMapOf<String, Map<String, Int>>()
+        val byDevPkg = mutableMapOf<String, Map<String, Int>>()
         obj.optJSONObject("byDevice")?.let { d ->
             val keys = d.keys()
             while (keys.hasNext()) {
@@ -581,6 +679,16 @@ object JsonCodec {
                     }
                     byDevCat[devId] = map
                 }
+                val pkgObj = entry.optJSONObject("byPackage")
+                if (pkgObj != null) {
+                    val map = mutableMapOf<String, Int>()
+                    val pk = pkgObj.keys()
+                    while (pk.hasNext()) {
+                        val pkgName = pk.next()
+                        map[pkgName] = pkgObj.optInt(pkgName, 0)
+                    }
+                    byDevPkg[devId] = map
+                }
             }
         }
         return RemoteTotals(
@@ -590,7 +698,8 @@ object JsonCodec {
             totalSeconds = obj.optInt("totalSeconds", 0),
             byPackageSeconds = byPkg,
             byDeviceSeconds = byDev,
-            byDeviceCategorySeconds = byDevCat
+            byDeviceCategorySeconds = byDevCat,
+            byDevicePackageSeconds = byDevPkg
         )
     }
 
@@ -636,7 +745,8 @@ object JsonCodec {
                         appVersion = o.optString("appVersion", ""),
                         permissions = permissionsFromJson(o.optJSONObject("permissions")),
                         revokedPermissions = revoked,
-                        todaySeconds = o.optInt("todaySeconds", 0)
+                        todaySeconds = o.optInt("todaySeconds", 0),
+                        role = DeviceRole.fromStorageKey(o.optString("role", "child"))
                     )
                 )
             }
@@ -681,5 +791,71 @@ object JsonCodec {
                 })
             })
         }
+    }
+
+    fun devicesToJson(list: List<DeviceInfo>): JSONArray = JSONArray().apply {
+        list.forEach { d ->
+            put(JSONObject().apply {
+                put("deviceId", d.deviceId)
+                put("deviceName", d.deviceName)
+                put("createdAtMs", d.createdAtMs)
+                put("lastSeenAtMs", d.lastSeenAtMs)
+                put("appVersion", d.appVersion)
+                put("permissions", permissionsToJson(d.permissions))
+                put("revokedPermissions", JSONArray().apply {
+                    d.revokedPermissions.forEach { put(it) }
+                })
+                put("todaySeconds", d.todaySeconds)
+                put("role", d.role.storageKey)
+            })
+        }
+    }
+
+    fun managedGroupsToJson(activeGroupId: String?, groups: List<ManagedGroup>): JSONObject = JSONObject().apply {
+        if (activeGroupId != null) put("activeGroupId", activeGroupId) else put("activeGroupId", JSONObject.NULL)
+        put("groups", JSONArray().apply {
+            groups.forEach { g ->
+                put(JSONObject().apply {
+                    put("id", g.id)
+                    put("label", g.label)
+                    put("serverUrl", g.serverUrl)
+                    put("familyId", g.familyId)
+                    put("deviceId", g.deviceId)
+                    put("encryptedToken", g.encryptedToken)
+                    put("encryptedFamilyCode", g.encryptedFamilyCode)
+                    put("lastSyncAtMs", g.lastSyncAtMs)
+                    put("lastConfigPushedAtMs", g.lastConfigPushedAtMs)
+                })
+            }
+        })
+    }
+
+    fun managedGroupsFromJson(obj: JSONObject): Pair<String?, List<ManagedGroup>> {
+        val activeId = if (!obj.has("activeGroupId") || obj.isNull("activeGroupId")) null
+        else obj.optString("activeGroupId", "").ifBlank { null }
+        val arr = obj.optJSONArray("groups") ?: JSONArray()
+        val list = buildList {
+            for (i in 0 until arr.length()) {
+                val g = arr.optJSONObject(i) ?: continue
+                val id = g.optString("id", "").trim()
+                val serverUrl = g.optString("serverUrl", "").trim()
+                val familyId = g.optString("familyId", "").trim()
+                if (id.isEmpty() || serverUrl.isEmpty()) continue
+                add(
+                    ManagedGroup(
+                        id = id,
+                        label = g.optString("label", "Gruppo").trim().ifEmpty { "Gruppo" },
+                        serverUrl = serverUrl,
+                        familyId = familyId,
+                        deviceId = g.optString("deviceId", ""),
+                        encryptedToken = g.optString("encryptedToken", ""),
+                        encryptedFamilyCode = g.optString("encryptedFamilyCode", ""),
+                        lastSyncAtMs = g.optLong("lastSyncAtMs", 0L),
+                        lastConfigPushedAtMs = g.optLong("lastConfigPushedAtMs", 0L)
+                    )
+                )
+            }
+        }
+        return activeId to list
     }
 }

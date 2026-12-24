@@ -14,11 +14,17 @@ object ConfigMutations {
         config: FamilyConfig,
         category: CategoryRule,
         nowMs: Long,
-        deviceId: String
+        deviceId: String,
+        exemptFromGlobal: Boolean? = null,
+        exemptFromDevice: Boolean? = null
     ): FamilyConfig {
         val cleanedPkgs = category.packages.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val cleaned = category.copy(
             name = category.name.trim().ifEmpty { "Categoria" },
+            dailyLimitMinutes = LimitSliderPolicy.normalizeStoredLimit(category.dailyLimitMinutes),
+            perDayLimits = category.perDayLimits
+                .filterKeys { it in 1..7 }
+                .mapValues { (_, v) -> LimitSliderPolicy.normalizeStoredLimit(v) },
             packages = cleanedPkgs
         )
         // Enforce 1 app in max 1 category: strip these packages from any other category
@@ -36,7 +42,26 @@ object ConfigMutations {
             others + cleaned
         }
         val nextExemptPackages = config.exemptPackages - pkgSet
-        return touch(config.copy(categories = nextList, exemptPackages = nextExemptPackages), nowMs, deviceId)
+        val nextGlobalExemptCats = when (exemptFromGlobal) {
+            true -> config.globalExemptCategoryIds + cleaned.id
+            false -> config.globalExemptCategoryIds - cleaned.id
+            null -> config.globalExemptCategoryIds
+        }
+        val nextDeviceExemptCats = when (exemptFromDevice) {
+            true -> config.deviceExemptCategoryIds + cleaned.id
+            false -> config.deviceExemptCategoryIds - cleaned.id
+            null -> config.deviceExemptCategoryIds
+        }
+        return touch(
+            config.copy(
+                categories = nextList,
+                exemptPackages = nextExemptPackages,
+                globalExemptCategoryIds = nextGlobalExemptCats,
+                deviceExemptCategoryIds = nextDeviceExemptCats
+            ),
+            nowMs,
+            deviceId
+        )
     }
 
     fun deleteCategory(
@@ -48,10 +73,18 @@ object ConfigMutations {
         val nextCategories = config.categories.filterNot { it.id == categoryId }
         val nextExempt = config.downtime.exemptCategoryIds - categoryId
         val nextDefault = if (config.defaultCategoryId == categoryId) null else config.defaultCategoryId
+        val nextGlobalExemptCats = config.globalExemptCategoryIds - categoryId
+        val nextDeviceExemptCats = config.deviceExemptCategoryIds - categoryId
+        val nextByDeviceExemptions = config.deviceExemptionsByDevice.mapValues { (_, ex) ->
+            if (categoryId in ex.categoryIds) ex.copy(categoryIds = ex.categoryIds - categoryId) else ex
+        }
         return touch(
             config.copy(
                 categories = nextCategories,
                 defaultCategoryId = nextDefault,
+                globalExemptCategoryIds = nextGlobalExemptCats,
+                deviceExemptCategoryIds = nextDeviceExemptCats,
+                deviceExemptionsByDevice = nextByDeviceExemptions,
                 downtime = config.downtime.copy(exemptCategoryIds = nextExempt)
             ),
             nowMs,
@@ -162,12 +195,73 @@ object ConfigMutations {
         val pkg = packageName.trim()
         if (pkg.isEmpty()) return config
         val next = config.appOverrides.toMutableMap()
-        if (limitMinutes == null) {
+        val normalized = LimitSliderPolicy.normalizeStoredLimit(limitMinutes)
+        if (normalized == null) {
             next.remove(pkg)
         } else {
-            next[pkg] = limitMinutes.coerceIn(0, 1440)
+            next[pkg] = normalized
         }
         return touch(config.copy(appOverrides = next), nowMs, deviceId)
+    }
+
+    /**
+     * Rimuove completamente l'assegnazione esplicita di [packageName] (da tutte le categorie,
+     * da [FamilyConfig.exemptPackages] e, se [clearOverride] è true, da [FamilyConfig.appOverrides]).
+     * Se il package non era configurato esplicitamente, non modifica [config].
+     */
+    fun removeAppAssignment(
+        config: FamilyConfig,
+        packageName: String,
+        clearOverride: Boolean = true,
+        nowMs: Long,
+        deviceId: String
+    ): FamilyConfig {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return config
+        val inAnyCategory = config.categories.any { it.packages.contains(pkg) }
+        val inExempt = config.exemptPackages.contains(pkg)
+        val inOverrides = clearOverride && config.appOverrides.containsKey(pkg)
+        val inGlobalExempt = config.globalExemptPackages.contains(pkg)
+        val inDeviceExempt = config.deviceExemptPackages.contains(pkg)
+        val inByDeviceExempt = config.deviceExemptionsByDevice.values.any { pkg in it.packages }
+        val inDowntimeExempt = config.downtime.exemptPackages.contains(pkg)
+        if (!inAnyCategory && !inExempt && !inOverrides && !inGlobalExempt && !inDeviceExempt && !inByDeviceExempt && !inDowntimeExempt) return config
+        val nextCategories = if (inAnyCategory) {
+            config.categories.map { cat ->
+                if (cat.packages.contains(pkg)) cat.copy(packages = cat.packages.filterNot { it == pkg }) else cat
+            }
+        } else {
+            config.categories
+        }
+        val nextExempt = if (inExempt) config.exemptPackages - pkg else config.exemptPackages
+        val nextOverrides = if (inOverrides) config.appOverrides - pkg else config.appOverrides
+        val nextGlobalExemptPkgs = if (inGlobalExempt) config.globalExemptPackages - pkg else config.globalExemptPackages
+        val nextDeviceExemptPkgs = if (inDeviceExempt) config.deviceExemptPackages - pkg else config.deviceExemptPackages
+        val nextByDeviceExemptions = if (inByDeviceExempt) {
+            config.deviceExemptionsByDevice.mapValues { (_, ex) ->
+                if (pkg in ex.packages) ex.copy(packages = ex.packages - pkg) else ex
+            }
+        } else {
+            config.deviceExemptionsByDevice
+        }
+        val nextDowntime = if (inDowntimeExempt) {
+            config.downtime.copy(exemptPackages = config.downtime.exemptPackages - pkg)
+        } else {
+            config.downtime
+        }
+        return touch(
+            config.copy(
+                categories = nextCategories,
+                exemptPackages = nextExempt,
+                appOverrides = nextOverrides,
+                globalExemptPackages = nextGlobalExemptPkgs,
+                deviceExemptPackages = nextDeviceExemptPkgs,
+                deviceExemptionsByDevice = nextByDeviceExemptions,
+                downtime = nextDowntime
+            ),
+            nowMs,
+            deviceId
+        )
     }
 
     fun grantExtraTime(
@@ -211,7 +305,100 @@ object ConfigMutations {
         nowMs: Long,
         deviceId: String
     ): FamilyConfig =
-        touch(config.copy(globalDailyLimitMinutes = limitMinutes?.coerceIn(0, 1440)), nowMs, deviceId)
+        touch(config.copy(globalDailyLimitMinutes = LimitSliderPolicy.normalizeStoredLimit(limitMinutes)), nowMs, deviceId)
+
+    private fun normalizeExemptions(config: FamilyConfig, categoryIds: Set<String>, packages: Set<String>): LimitExemptions {
+        val validIds = config.categories.map { it.id }.toSet()
+        val cleanCats = categoryIds.filter { it in validIds }.toSet()
+        val cleanPkgs = packages.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        return LimitExemptions(categoryIds = cleanCats, packages = cleanPkgs)
+    }
+
+    fun updateGlobalExemptions(
+        config: FamilyConfig,
+        categoryIds: Set<String>,
+        packages: Set<String>,
+        nowMs: Long,
+        deviceId: String
+    ): FamilyConfig {
+        val clean = normalizeExemptions(config, categoryIds, packages)
+        return touch(
+            config.copy(
+                globalExemptCategoryIds = clean.categoryIds,
+                globalExemptPackages = clean.packages
+            ),
+            nowMs,
+            deviceId
+        )
+    }
+
+    fun updateDeviceDefaultExemptions(
+        config: FamilyConfig,
+        categoryIds: Set<String>,
+        packages: Set<String>,
+        nowMs: Long,
+        deviceId: String
+    ): FamilyConfig {
+        val clean = normalizeExemptions(config, categoryIds, packages)
+        return touch(
+            config.copy(
+                deviceExemptCategoryIds = clean.categoryIds,
+                deviceExemptPackages = clean.packages
+            ),
+            nowMs,
+            deviceId
+        )
+    }
+
+    fun setDeviceExemptionsOverride(
+        config: FamilyConfig,
+        targetDeviceId: String,
+        exemptions: LimitExemptions?,
+        nowMs: Long,
+        deviceId: String
+    ): FamilyConfig {
+        val key = targetDeviceId.trim()
+        if (key.isEmpty()) return config
+        val next = config.deviceExemptionsByDevice.toMutableMap()
+        if (exemptions == null) {
+            next.remove(key)
+        } else {
+            next[key] = normalizeExemptions(config, exemptions.categoryIds, exemptions.packages)
+        }
+        return touch(config.copy(deviceExemptionsByDevice = next), nowMs, deviceId)
+    }
+
+    fun setDeviceOverride(
+        config: FamilyConfig,
+        targetDeviceId: String,
+        mode: DeviceLimitMode,
+        exemptions: LimitExemptions?,
+        nowMs: Long,
+        deviceId: String
+    ): FamilyConfig {
+        val key = targetDeviceId.trim()
+        if (key.isEmpty()) return config
+        val nextLimits = config.deviceLimitOverrides.toMutableMap()
+        when (mode) {
+            is DeviceLimitMode.Default -> nextLimits.remove(key)
+            is DeviceLimitMode.Unlimited -> nextLimits[key] = null
+            is DeviceLimitMode.Minutes -> nextLimits[key] = LimitSliderPolicy.normalizeStoredLimit(mode.minutes)
+        }
+        val nextExemptions = config.deviceExemptionsByDevice.toMutableMap()
+        if (exemptions == null) {
+            nextExemptions.remove(key)
+        } else {
+            nextExemptions[key] = normalizeExemptions(config, exemptions.categoryIds, exemptions.packages)
+        }
+        return touch(
+            config.copy(
+                deviceLimitOverrides = nextLimits,
+                deviceExemptionsByDevice = nextExemptions
+            ),
+            nowMs,
+            deviceId
+        )
+    }
 
     fun updateDeviceDefaultLimit(
         config: FamilyConfig,
@@ -222,10 +409,10 @@ object ConfigMutations {
     ): FamilyConfig {
         val cleanPerDay = perDayLimits
             .filterKeys { it in 1..7 }
-            .mapValues { (_, v) -> v?.coerceIn(0, 1440) }
+            .mapValues { (_, v) -> LimitSliderPolicy.normalizeStoredLimit(v) }
         return touch(
             config.copy(
-                deviceDailyLimitMinutes = limitMinutes?.coerceIn(0, 1440),
+                deviceDailyLimitMinutes = LimitSliderPolicy.normalizeStoredLimit(limitMinutes),
                 devicePerDayLimits = cleanPerDay
             ),
             nowMs,
@@ -246,7 +433,7 @@ object ConfigMutations {
         when (mode) {
             is DeviceLimitMode.Default -> next.remove(key)
             is DeviceLimitMode.Unlimited -> next[key] = null
-            is DeviceLimitMode.Minutes -> next[key] = mode.minutes.coerceIn(0, 1440)
+            is DeviceLimitMode.Minutes -> next[key] = LimitSliderPolicy.normalizeStoredLimit(mode.minutes)
         }
         return touch(config.copy(deviceLimitOverrides = next), nowMs, deviceId)
     }
@@ -274,7 +461,42 @@ object ConfigMutations {
         downtime: DowntimeRule,
         nowMs: Long,
         deviceId: String
-    ): FamilyConfig = touch(config.copy(downtime = downtime), nowMs, deviceId)
+    ): FamilyConfig {
+        val clean = normalizeExemptions(config, downtime.exemptCategoryIds, downtime.exemptPackages)
+        return touch(
+            config.copy(
+                downtime = downtime.copy(
+                    exemptCategoryIds = clean.categoryIds,
+                    exemptPackages = clean.packages
+                )
+            ),
+            nowMs,
+            deviceId
+        )
+    }
+
+    fun setAppDowntimeExempt(
+        config: FamilyConfig,
+        packageName: String,
+        exempt: Boolean,
+        nowMs: Long,
+        deviceId: String
+    ): FamilyConfig {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return config
+        val currentlyExempt = config.downtime.exemptPackages.contains(pkg)
+        if (currentlyExempt == exempt) return config
+        val nextPackages = if (exempt) {
+            config.downtime.exemptPackages + pkg
+        } else {
+            config.downtime.exemptPackages - pkg
+        }
+        return touch(
+            config.copy(downtime = config.downtime.copy(exemptPackages = nextPackages)),
+            nowMs,
+            deviceId
+        )
+    }
 
     fun updateProfile(
         config: FamilyConfig,
@@ -282,10 +504,11 @@ object ConfigMutations {
         avatarColorHex: String,
         warningThresholdMinutes: Int,
         nowMs: Long,
-        deviceId: String
+        deviceId: String,
+        fallbackName: String = "Profilo"
     ): FamilyConfig = touch(
         config.copy(
-            childName = childName.trim().ifEmpty { "Bambina" }.take(48),
+            childName = childName.trim().ifEmpty { fallbackName }.take(48),
             avatarColorHex = avatarColorHex.ifBlank { "#1A73E8" },
             warningThresholdMinutes = warningThresholdMinutes.coerceIn(1, 120)
         ),

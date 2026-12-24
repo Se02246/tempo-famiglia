@@ -1,5 +1,32 @@
 # Changelog
 
+## v1.20 (versionCode 21) — 2026-12-24
+- **App esenti di notte / downtime (Round 24):** aggiunto selettore «App esenti di notte» nella pagina *Orario notturno* accanto alle categorie esenti; le singole app esenti (`downtime.exemptPackages`) non vengono bloccate dal riposo notturno ma restano soggette agli altri limiti (totale, dispositivo, categoria, app). L'editor app e le righe in *App* mostrano lo stato di esenzione notturna (diretta, tramite categoria o «sempre libera»). Supporto completo in `JsonCodec` e server (`PUT/GET /api/config`) con testi it/en.
+- **Controlli a schede con pagine dettaglio (Round 25):** la schermata *Controlli* diventa un indice compatto di 7 schede dinamiche con nome, ambito, valore attuale/uso e chevron (*Limite totale*, *Limite per dispositivo*, *Categorie*, *Orario notturno*, *Tempo extra oggi*, *Profilo e PIN*, *Gruppi e server*). Toccare una scheda apre la relativa pagina dettaglio dedicata (`ControlsDetailScreen`) con breadcrumb, intestazione `DetailPageHeader`, transizioni push/pop esistenti e predictive back coerente.
+- **Fix pulsante Extra (Oggi):** rimosso il doppio `+` dal testo (`+ Extra` → `Extra`) e uniformati icona `+` e testo `"Extra"` su tutti i pulsanti di tempo extra rapido in *Oggi*.
+- **Nessun nuovo permesso e nessun cambio di comportamento dei limiti:** invariato `AndroidManifest.xml`; aggiunti test JVM per esenzioni notturne, stack di navigazione `ControlsSection` e stringhe it/en, più test server per `downtime.exemptPackages`.
+
+## v1.18 (versionCode 19) — 2026-12-24
+- **Slider limiti unificati 0–24h (Round 22):** rimossi tutti gli interruttori "Illimitato" (totale, dispositivo, categoria, limite singola app). Unico componente `UnifiedLimitSlider` basato su `LimitSliderPolicy` (69 stop da 0 a 1440 min): `24h = Illimitato` (`null`), `0 = Bloccato` (`0m`), valori intermedi in ore/minuti. Migrazione automatica e idempotente dei valori esistenti via `JsonCodec` e `LocalStore`.
+- **Gerarchia tempo chiara in Oggi e Controlli:** tre livelli espliciti e separati visivamente (**1 · Tempo totale** con barra grande 16dp, **2 · Dispositivi** con barra media 10dp e limite effettivo/provenienza, **3 · Categorie** con barra fine 5dp), più banner a una riga che spiega che il blocco scatta al primo limite raggiunto tra totale, dispositivo e categoria.
+- **Widget ridimensionabile a sezioni:** `tempo_widget_info.xml` con `minWidth`/`minHeight`/`minResizeWidth`/`minResizeHeight` e `targetCellWidth`/`targetCellHeight`; `TempoWidgetProvider` risponde a `onAppWidgetOptionsChanged` e mostra solo il tempo totale (piccolo/stretto), totale + dispositivi con questo dispositivo in evidenza (medio), oppure totale + dispositivi + categorie (grande).
+- **Intestazioni pagina, breadcrumb e ambito controlli:** introdotto `DetailPageHeader` (icona 56dp, breadcrumb, titolo, sottotitolo esplicito, badge ambito) su tutte le pagine dettaglio statistiche e dialoghi/sheet di modifica; ogni sezione di `Controlli` dichiara esplicitamente l'ambito (*Vale per tutti i dispositivi* / *Solo questo dispositivo* / *Categoria …*); aggiunti chevron sulle righe che aprono pagine o editor.
+- **Nessun nuovo permesso e testi it/en completi:** invariato `AndroidManifest.xml`, aggiornati `values/strings.xml` e `values-en/strings.xml`, aggiunti test JVM per policy slider, migrazione, widget responsive e stringhe Round 22.
+
+## v1.17 (versionCode 18) — 2026-12-24
+- **Etichette limite dispositivo chiare (Round 21, it/en):** rinominate le opzioni del modale limite dispositivo e il titolo della sezione generale in `Controlli` per evitare ambiguità tra "Predefinito" e "Limitato": **Usa il limite generale** (*Use general limit*), **Limite personalizzato per questo dispositivo** (*Custom limit for this device*) e **Illimitato su questo dispositivo** (*Unlimited on this device*).
+- **Valore effettivo e provenienza sempre visibili:** sia nel modale (aggiornato dal vivo alla selezione) sia nelle righe dispositivo in `Controlli` sono ora mostrati esplicitamente il limite effettivo risultante (inclusi eventuali minuti extra concessi oggi e nota se si applica anche il limite giornaliero totale) e la sua provenienza.
+- **Nessun cambio di comportamento e nessun nuovo permesso:** invariate la logica del motore limiti e le autorizzazioni in `AndroidManifest.xml`; aggiunti test JVM per risoluzione/provenienza e coerenza delle stringhe it/en.
+
+## v1.15 (versionCode 16) — 2026-12-24
+- **Traduzione inglese completa (Round 18):** estratti tutti i testi UI Kotlin, notifiche, overlay di blocco, widget e dialoghi in `res/values/strings.xml` (italiano, default) e `res/values-en/strings.xml` (inglese completo), inclusi `<plurals>` e placeholder posizionali.
+- **Privacy e README bilingue:** endpoint server `/privacy` disponibile in italiano e inglese (`?lang=en` / `Accept-Language`, header `Vary: Accept-Language`); aggiunto `README.en.md` collegato da `README.md`.
+- **Per me / Per un minore (Round 19):** nuovo primo passo onboarding *"Per chi vuoi usare l'app su questo dispositivo?"* con percorso **Per me** (controllo personale, dispositivo controllato, PIN opzionale consigliato come attrito) e **Per un minore** (sottoscelta dispositivo del minore controllato / dispositivo del genitore remoto). Linguaggio coerente tra le due modalità; rimossi riferimenti superati.
+- **Più gruppi sullo stesso server:** il dispositivo genitore/gestore supporta più gruppi indipendenti (token e codici cifrati separatamente con Android Keystore, cache isolata per gruppo), schermata *"Cosa vuoi gestire?"* all'avvio con 2+ gruppi, selettore rapido in alto su Oggi e gestione completa in Dispositivi. I dispositivi controllati restano vincolati a un solo gruppo.
+- **4 categorie di default tutte illimitate:** `Giochi`, `Intrattenimento` (ex `Film`), `Social`, `Utility`, tutte con `dailyLimitMinutes = null` e pacchetti reali verificati pre-assegnati (sia app che server). Migrazione trasparente `film` → `intrattenimento` solo per il vecchio seed non modificato.
+- **Nessun nuovo permesso:** invariati i permessi in `AndroidManifest.xml`; aggiornata solo la descrizione del servizio in primo piano per renderla generica.
+
+
 Storico delle versioni di Tempo Famiglia (dettagli tecnici).
 
 ## Novità v1.13: card benefici server personale e link alla guida

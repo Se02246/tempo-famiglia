@@ -17,7 +17,9 @@ import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import it.mereu.tempofamiglia.MainActivity
+import it.mereu.tempofamiglia.R
 import it.mereu.tempofamiglia.data.AppRepository
+import it.mereu.tempofamiglia.domain.DeviceRolePolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,6 +48,13 @@ class MonitorForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        val snap = AppRepository.get(applicationContext).state.value
+        if (!DeviceRolePolicy.shouldRunMonitoringService(snap.deviceRole, snap.isFirstRunCompleted)) {
+            cancelWatchdog(applicationContext)
+            isRunning = false
+            stopSelf()
+            return
+        }
         isRunning = true
         ensureChannel()
         if (!startForegroundSafe()) return
@@ -55,6 +64,13 @@ class MonitorForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val snap = AppRepository.get(applicationContext).state.value
+        if (!DeviceRolePolicy.shouldRunMonitoringService(snap.deviceRole, snap.isFirstRunCompleted)) {
+            cancelWatchdog(applicationContext)
+            isRunning = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (!startForegroundSafe()) return START_NOT_STICKY
         if (monitorJob?.isActive != true || syncJob?.isActive != true) {
             startLoops()
@@ -65,19 +81,32 @@ class MonitorForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        scheduleWatchdog(applicationContext, 15_000L)
+        val snap = AppRepository.get(applicationContext).state.value
+        if (DeviceRolePolicy.shouldRunMonitoringService(snap.deviceRole, snap.isFirstRunCompleted)) {
+            scheduleWatchdog(applicationContext, 15_000L)
+        } else {
+            cancelWatchdog(applicationContext)
+        }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
         isRunning = false
-        runCatching { MonitorController.get(applicationContext).flushPending() }
+        val snap = AppRepository.get(applicationContext).state.value
+        val shouldMonitor = DeviceRolePolicy.shouldRunMonitoringService(snap.deviceRole, snap.isFirstRunCompleted)
+        if (shouldMonitor) {
+            runCatching { MonitorController.get(applicationContext).flushPending() }
+        }
         if (screenReceiverRegistered) {
             runCatching { unregisterReceiver(screenReceiver) }
             screenReceiverRegistered = false
         }
         scope.cancel()
-        scheduleWatchdog(applicationContext, 60_000L)
+        if (shouldMonitor) {
+            scheduleWatchdog(applicationContext, 60_000L)
+        } else {
+            cancelWatchdog(applicationContext)
+        }
         super.onDestroy()
     }
 
@@ -163,10 +192,10 @@ class MonitorForegroundService : Service() {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Protezione attiva",
+                getString(R.string.notif_channel_monitor),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Mantiene attivo il conteggio dei limiti per categoria"
+                description = getString(R.string.notif_channel_monitor_desc)
                 setShowBadge(false)
             }
             nm.createNotificationChannel(channel)
@@ -185,8 +214,8 @@ class MonitorForegroundService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("Tempo Famiglia attivo")
-            .setContentText("Controllo categorie in questo profilo")
+            .setContentTitle(getString(R.string.notif_monitor_title))
+            .setContentText(getString(R.string.notif_monitor_text))
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -213,6 +242,11 @@ class MonitorForegroundService : Service() {
         private var lastStartAttemptElapsedMs: Long = 0L
 
         fun startSafely(context: Context): Boolean {
+            val snap = AppRepository.get(context.applicationContext).state.value
+            if (!DeviceRolePolicy.shouldRunMonitoringService(snap.deviceRole, snap.isFirstRunCompleted)) {
+                cancelWatchdog(context)
+                return false
+            }
             if (isRunning) return true
             val nowElapsed = SystemClock.elapsedRealtime()
             if (lastStartAttemptElapsedMs > 0L && nowElapsed - lastStartAttemptElapsedMs < START_COOLDOWN_MS) {
@@ -225,6 +259,30 @@ class MonitorForegroundService : Service() {
                 true
             } catch (_: Throwable) {
                 false
+            }
+        }
+
+        fun stopSafely(context: Context) {
+            cancelWatchdog(context)
+            isRunning = false
+            runCatching {
+                context.stopService(Intent(context, MonitorForegroundService::class.java))
+            }
+        }
+
+        fun cancelWatchdog(context: Context) {
+            runCatching {
+                val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                val intent = Intent(context, BootAndWatchdogReceiver::class.java).apply {
+                    action = ACTION_WATCHDOG
+                }
+                val pi = PendingIntent.getBroadcast(
+                    context,
+                    42,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                alarm.cancel(pi)
             }
         }
 

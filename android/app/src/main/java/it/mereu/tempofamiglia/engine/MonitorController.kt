@@ -10,9 +10,11 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
+import it.mereu.tempofamiglia.R
 import it.mereu.tempofamiglia.data.AppRepository
 import it.mereu.tempofamiglia.data.LocalStore
 import it.mereu.tempofamiglia.domain.BlockDecision
+import it.mereu.tempofamiglia.domain.DeviceRolePolicy
 import it.mereu.tempofamiglia.domain.ForegroundEventResolver
 import it.mereu.tempofamiglia.domain.LimitEngine
 import it.mereu.tempofamiglia.domain.OverlayAction
@@ -20,6 +22,7 @@ import it.mereu.tempofamiglia.domain.OverlayStateMachine
 import it.mereu.tempofamiglia.domain.SimpleUsageEvent
 import it.mereu.tempofamiglia.domain.UsageAccumulator
 import it.mereu.tempofamiglia.domain.UsageDelta
+import it.mereu.tempofamiglia.domain.UsageMode
 import it.mereu.tempofamiglia.domain.UsageStatSnapshot
 import it.mereu.tempofamiglia.widget.TempoWidgetProvider
 
@@ -46,6 +49,8 @@ class MonitorController private constructor(context: Context) {
         context = appContext,
         verifyPin = { pin -> store.verifyPin(pin) },
         getLockoutRemainingSeconds = { store.getPinLockoutRemainingSeconds() },
+        hasPin = { store.hasPin() },
+        isSelfMode = { store.state.value.usageMode == UsageMode.SELF },
         currentDeviceId = { store.state.value.deviceId },
         onGrantExtra = { target, mins ->
             repo.grantExtraTime(target, mins)
@@ -93,6 +98,7 @@ class MonitorController private constructor(context: Context) {
     }
 
     fun onScreenStateChanged(interactive: Boolean) {
+        if (!DeviceRolePolicy.shouldRecordUsage(store.state.value.deviceRole)) return
         val action: OverlayAction
         synchronized(lock) {
             val nowElapsed = SystemClock.elapsedRealtime()
@@ -127,6 +133,7 @@ class MonitorController private constructor(context: Context) {
     }
 
     fun onTick() {
+        if (!DeviceRolePolicy.shouldRecordUsage(store.state.value.deviceRole)) return
         var decision: BlockDecision? = null
         var action: OverlayAction = OverlayAction.Keep
         synchronized(lock) {
@@ -323,7 +330,7 @@ class MonitorController private constructor(context: Context) {
             if (store.shouldSendWarning(dayKey, decision.categoryId)) {
                 store.markWarningSent(dayKey, decision.categoryId)
                 sendWarningNotification(
-                    decision.categoryName ?: "Categoria",
+                    decision.categoryName ?: appContext.getString(R.string.common_category),
                     decision.remainingSeconds
                 )
             }
@@ -423,10 +430,10 @@ class MonitorController private constructor(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 WARNING_CHANNEL_ID,
-                "Avvisi tempo residuo",
+                appContext.getString(R.string.notif_channel_warnings),
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Avvisa quando sta per finire il tempo di una categoria"
+                description = appContext.getString(R.string.notif_channel_warnings_desc)
             }
             notificationManager.createNotificationChannel(channel)
         }
@@ -437,8 +444,8 @@ class MonitorController private constructor(context: Context) {
         val formatted = LimitEngine.formatDuration(remainingSeconds)
         val notification = NotificationCompat.Builder(appContext, WARNING_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("Tempo quasi finito: $categoryName")
-            .setContentText("Restano $formatted oggi.")
+            .setContentTitle(appContext.getString(R.string.notif_warning_title, categoryName))
+            .setContentText(appContext.getString(R.string.notif_warning_text, formatted))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .build()
@@ -459,5 +466,9 @@ class MonitorController private constructor(context: Context) {
             instance ?: synchronized(this) {
                 instance ?: MonitorController(context).also { instance = it }
             }
+
+        fun dismissOverlayIfInitialized() {
+            instance?.overlayManager?.dismiss()
+        }
     }
 }

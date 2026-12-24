@@ -15,7 +15,7 @@ import {
 } from './store.js';
 import { STATS_RETENTION_DAYS, computeDayTotals, computeHistory7Days, computeRangeStats } from './limits.js';
 import { TIME_ZONE, clampDeltaDayKey, getRomeDayKey } from './time.js';
-import { renderPrivacyHtml } from './privacy.js';
+import { renderPrivacyHtml, resolvePrivacyLang } from './privacy.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_DELTA_BATCH = 500;
@@ -143,20 +143,32 @@ function computeRevokedPermissions(perms) {
   return missing;
 }
 
+function sanitizeRole(rawRole, fallback = 'child') {
+  if (typeof rawRole !== 'string') return fallback;
+  const cleaned = rawRole.trim().toLowerCase();
+  if (cleaned === 'parent') return 'parent';
+  if (cleaned === 'child') return 'child';
+  return fallback;
+}
+
 function serializeDevices(family, todayKey) {
   const totals = computeDayTotals(family, todayKey);
   return Object.values(family.devices || {})
-    .map((d) => ({
-      deviceId: d.deviceId,
-      deviceName: d.deviceName,
-      platform: d.platform || 'android',
-      createdAtMs: d.createdAtMs,
-      lastSeenAtMs: d.lastSeenAtMs,
-      appVersion: d.appVersion || '',
-      permissions: sanitizePermissions(d.permissions),
-      revokedPermissions: computeRevokedPermissions(d.permissions),
-      todaySeconds: totals.byDevice[d.deviceId]?.usedSeconds || 0,
-    }))
+    .map((d) => {
+      const role = sanitizeRole(d.role, 'child');
+      return {
+        deviceId: d.deviceId,
+        deviceName: d.deviceName,
+        platform: d.platform || 'android',
+        role,
+        createdAtMs: d.createdAtMs,
+        lastSeenAtMs: d.lastSeenAtMs,
+        appVersion: d.appVersion || '',
+        permissions: sanitizePermissions(d.permissions),
+        revokedPermissions: role === 'parent' ? [] : computeRevokedPermissions(d.permissions),
+        todaySeconds: totals.byDevice[d.deviceId]?.usedSeconds || 0,
+      };
+    })
     .sort((a, b) => (b.lastSeenAtMs || 0) - (a.lastSeenAtMs || 0));
 }
 
@@ -248,6 +260,29 @@ function validateAndNormalizeConfig(input, fallback, nowMs, callerDeviceId) {
     }
   }
 
+  const cleanCatIdArray = (arr) =>
+    Array.isArray(arr)
+      ? Array.from(
+          new Set(
+            arr
+              .filter((s) => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().slice(0, 64))
+              .filter((s) => validCategoryIds.has(s))
+          )
+        )
+      : [];
+
+  const cleanPkgArray = (arr) =>
+    Array.isArray(arr)
+      ? Array.from(
+          new Set(
+            arr
+              .filter((s) => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().slice(0, 180))
+          )
+        )
+      : [];
+
   const dtIn = input.downtime && typeof input.downtime === 'object' ? input.downtime : {};
   const daysOfWeek = Array.isArray(dtIn.daysOfWeek)
     ? Array.from(new Set(dtIn.daysOfWeek.map(Number).filter((n) => n >= 1 && n <= 7))).sort()
@@ -256,6 +291,7 @@ function validateAndNormalizeConfig(input, fallback, nowMs, callerDeviceId) {
   const exemptCategoryIds = Array.isArray(dtIn.exemptCategoryIds)
     ? Array.from(new Set(dtIn.exemptCategoryIds.filter((s) => typeof s === 'string')))
     : [];
+  const downtimeExemptPackages = cleanPkgArray(dtIn.exemptPackages);
 
   const dailyAdjustments = {};
   if (input.dailyAdjustments && typeof input.dailyAdjustments === 'object') {
@@ -334,22 +370,45 @@ function validateAndNormalizeConfig(input, fallback, nowMs, callerDeviceId) {
     }
   }
 
+  const globalExemptCategoryIds = cleanCatIdArray(input.globalExemptCategoryIds);
+  const globalExemptPackages = cleanPkgArray(input.globalExemptPackages);
+  const deviceExemptCategoryIds = cleanCatIdArray(input.deviceExemptCategoryIds);
+  const deviceExemptPackages = cleanPkgArray(input.deviceExemptPackages);
+
+  // Preserva esplicitamente la distinzione tra chiave assente (= eredita generali) e oggetto presente (anche vuoto)
+  const deviceExemptionsByDevice = {};
+  if (input.deviceExemptionsByDevice && typeof input.deviceExemptionsByDevice === 'object') {
+    for (const [devId, rawEx] of Object.entries(input.deviceExemptionsByDevice)) {
+      const cleanDev = sanitizeString(devId, '', 64);
+      if (!cleanDev || !rawEx || typeof rawEx !== 'object' || Array.isArray(rawEx)) continue;
+      deviceExemptionsByDevice[cleanDev] = {
+        categoryIds: cleanCatIdArray(rawEx.categoryIds),
+        packages: cleanPkgArray(rawEx.packages),
+      };
+    }
+  }
+
   const updatedAtMs =
     typeof input.updatedAtMs === 'number' && Number.isFinite(input.updatedAtMs) && input.updatedAtMs > 0
       ? Math.round(input.updatedAtMs)
       : nowMs;
 
   return {
-    childName: sanitizeString(input.childName, fallback.childName || 'Bambina', 48),
+    childName: sanitizeString(input.childName, fallback.childName || 'Figlio', 48),
     avatarColorHex: sanitizeString(input.avatarColorHex, fallback.avatarColorHex || '#1A73E8', 16),
     warningThresholdMinutes:
       typeof input.warningThresholdMinutes === 'number' && Number.isFinite(input.warningThresholdMinutes)
         ? Math.max(1, Math.min(120, Math.round(input.warningThresholdMinutes)))
         : fallback.warningThresholdMinutes ?? 10,
     globalDailyLimitMinutes,
+    globalExemptCategoryIds,
+    globalExemptPackages,
     deviceDailyLimitMinutes,
     devicePerDayLimits,
     deviceLimitOverrides,
+    deviceExemptCategoryIds,
+    deviceExemptPackages,
+    deviceExemptionsByDevice,
     defaultCategoryId,
     exemptPackages,
     categories,
@@ -366,6 +425,7 @@ function validateAndNormalizeConfig(input, fallback, nowMs, callerDeviceId) {
           : 7 * 60 + 30,
       daysOfWeek,
       exemptCategoryIds,
+      exemptPackages: downtimeExemptPackages,
     },
     dailyAdjustments,
     updatedAtMs,
@@ -472,9 +532,13 @@ export function createAppServer({
         return;
       }
 
-      // GET /privacy (pagina pubblica HTML per Google Play Console)
+      // GET /privacy (pagina pubblica HTML it/en per Google Play Console)
       if ((method === 'GET' || method === 'HEAD') && (pathname === '/privacy' || pathname === '/privacy/')) {
-        sendHtml(res, 200, renderPrivacyHtml(), { headOnly: method === 'HEAD' });
+        const lang = resolvePrivacyLang(url, req.headers['accept-language']);
+        sendHtml(res, 200, renderPrivacyHtml(lang), {
+          headOnly: method === 'HEAD',
+          extraHeaders: { Vary: 'Accept-Language' },
+        });
         return;
       }
 
@@ -486,7 +550,7 @@ export function createAppServer({
           pathname.startsWith('/api/auth/pin-reset/'))
       ) {
         sendJson(res, 410, {
-          error: 'Accesso e recupero via email disattivati. Usa il codice famiglia.',
+          error: 'Accesso e recupero via email disattivati. Usa il codice gruppo.',
         });
         return;
       }
@@ -510,6 +574,7 @@ export function createAppServer({
         const deviceId = sanitizeString(body.deviceId, generateId('dev'), 64);
         const deviceName = sanitizeString(body.deviceName, 'Dispositivo Android', 60);
         const platform = sanitizeString(body.platform, 'android', 32);
+        const role = sanitizeRole(body.role, 'child');
         const appVersion = sanitizeString(body.appVersion, '', 32);
         const permissions = sanitizePermissions(body.permissions);
 
@@ -541,6 +606,7 @@ export function createAppServer({
               deviceId,
               deviceName,
               platform,
+              role,
               tokenHash: hashToken(rawToken),
               createdAtMs: nowMs,
               lastSeenAtMs: nowMs,
@@ -603,7 +669,7 @@ export function createAppServer({
 
         const matched = store.findFamilyByCode(rawCode);
         if (!matched) {
-          sendJson(res, 401, { error: 'Codice famiglia non valido.' });
+          sendJson(res, 401, { error: 'Codice gruppo non valido.' });
           return;
         }
 
@@ -611,6 +677,7 @@ export function createAppServer({
         const deviceId = sanitizeString(body.deviceId, generateId('dev'), 64);
         const deviceName = sanitizeString(body.deviceName, 'Dispositivo Android', 60);
         const platform = sanitizeString(body.platform, 'android', 32);
+        const role = sanitizeRole(body.role, 'child');
         const appVersion = sanitizeString(body.appVersion, '', 32);
         const permissions = sanitizePermissions(body.permissions);
         const rawToken = generateToken();
@@ -620,6 +687,7 @@ export function createAppServer({
           deviceId,
           deviceName,
           platform,
+          role,
           tokenHash: hashToken(rawToken),
           createdAtMs: family.devices[deviceId]?.createdAtMs || nowMs,
           lastSeenAtMs: nowMs,
@@ -719,7 +787,7 @@ export function createAppServer({
         }
 
         if (!isValid) {
-          sendJson(res, 401, { ok: false, error: 'Codice famiglia non valido.' });
+          sendJson(res, 401, { ok: false, error: 'Codice gruppo non valido.' });
           return;
         }
         sendJson(res, 200, { ok: true });
@@ -1122,6 +1190,9 @@ export function createAppServer({
         device.lastSeenAtMs = nowMs;
         if (typeof body.deviceName === 'string' && body.deviceName.trim()) {
           device.deviceName = sanitizeString(body.deviceName, device.deviceName, 60);
+        }
+        if (typeof body.role === 'string' && body.role.trim()) {
+          device.role = sanitizeRole(body.role, device.role || 'child');
         }
         if (typeof body.appVersion === 'string') {
           device.appVersion = sanitizeString(body.appVersion, device.appVersion || '', 32);

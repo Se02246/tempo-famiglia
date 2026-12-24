@@ -1,7 +1,7 @@
 package it.mereu.tempofamiglia.domain
 
 /**
- * Validazione, normalizzazione, formattazione e mascheramento del codice famiglia (TF-XXXX-XXXX-XXXX).
+ * Validazione, normalizzazione, formattazione e mascheramento del codice gruppo (TF-XXXX-XXXX-XXXX).
  */
 object AuthValidation {
 
@@ -34,10 +34,10 @@ object AuthValidation {
     }
 
     fun mapAuthErrorMessage(httpCode: Int, serverMessage: String = ""): String = when (httpCode) {
-        400 -> serverMessage.ifBlank { "Controlla il codice famiglia inserito." }
-        401 -> "Codice famiglia non valido."
+        400 -> serverMessage.ifBlank { "Controlla il codice gruppo inserito." }
+        401 -> "Codice gruppo non valido."
         403 -> "Operazione non consentita."
-        410 -> serverMessage.ifBlank { "Questo metodo di accesso non è più attivo. Usa il codice famiglia." }
+        410 -> serverMessage.ifBlank { "Questo metodo di accesso non è più attivo. Usa il codice gruppo." }
         429 -> serverMessage.ifBlank { "Troppi tentativi. Attendi qualche minuto e riprova." }
         -1, 0 -> "Server non raggiungibile. Controlla la connessione internet."
         else -> serverMessage.ifBlank { "Errore di connessione (codice $httpCode)." }

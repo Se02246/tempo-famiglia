@@ -15,6 +15,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import it.mereu.tempofamiglia.data.AppRepository
+import it.mereu.tempofamiglia.domain.DeviceRolePolicy
 import it.mereu.tempofamiglia.engine.MonitorForegroundService
 import it.mereu.tempofamiglia.ui.TempoFamigliaApp
 import it.mereu.tempofamiglia.ui.theme.TempoFamigliaTheme
@@ -55,7 +56,7 @@ class MainActivity : ComponentActivity() {
         if (lastCrash != null) {
             crashPrefs.edit().remove("ultimo").apply()
             val errorView = TextView(this).apply {
-                text = "Tempo Famiglia ha riscontrato un errore:\n\n$lastCrash\n\nTocca per riprovare."
+                text = getString(R.string.crash_screen_message, lastCrash)
                 textSize = 13f
                 gravity = Gravity.CENTER
                 setPadding(48, 48, 48, 48)
@@ -69,7 +70,7 @@ class MainActivity : ComponentActivity() {
 
         // Prima schermata nativa leggera: zero Compose/storage prima del primo frame
         val splash = TextView(this).apply {
-            text = "Tempo Famiglia…"
+            text = getString(R.string.splash_loading)
             textSize = 20f
             gravity = Gravity.CENTER
             setTextColor(accentColor)
@@ -81,9 +82,9 @@ class MainActivity : ComponentActivity() {
             try {
                 startApp()
             } catch (t: Throwable) {
-                splash.text = "Tempo Famiglia non è riuscito ad avviarsi.\n\n" +
-                    t.javaClass.name + "\n" + (t.message ?: "") +
+                val detail = t.javaClass.name + "\n" + (t.message ?: "") +
                     "\n\n" + t.stackTrace.take(10).joinToString("\n") { it.toString() }
+                splash.text = getString(R.string.startup_error_message, detail)
                 splash.textSize = 13f
                 splash.setTextColor(textColor)
                 splash.setPadding(48, 48, 48, 48)
@@ -95,9 +96,14 @@ class MainActivity : ComponentActivity() {
     private fun startApp() {
         val repo = AppRepository.get(applicationContext)
 
-        // Avvio protetto del foreground service (nessun crash se l'utente non ha ancora dato permessi)
-        runCatching {
-            MonitorForegroundService.startSafely(applicationContext)
+        // Avvio protetto del foreground service SOLO in modalità dispositivo del figlio dopo onboarding
+        val snap = repo.state.value
+        if (DeviceRolePolicy.shouldRunMonitoringService(snap.deviceRole, snap.isFirstRunCompleted)) {
+            runCatching {
+                MonitorForegroundService.startSafely(applicationContext)
+            }
+        } else {
+            MonitorForegroundService.cancelWatchdog(applicationContext)
         }
 
         setContent {

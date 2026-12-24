@@ -9,6 +9,9 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import it.mereu.tempofamiglia.MainActivity
+import it.mereu.tempofamiglia.R
+import it.mereu.tempofamiglia.data.AppRepository
+import it.mereu.tempofamiglia.domain.DeviceRolePolicy
 
 /**
  * Riavvia il servizio di controllo dopo il boot, l'aggiornamento dell'app o il watchdog.
@@ -22,6 +25,11 @@ class BootAndWatchdogReceiver : BroadcastReceiver() {
             action == Intent.ACTION_MY_PACKAGE_REPLACED ||
             action == MonitorForegroundService.ACTION_WATCHDOG
         ) {
+            val snap = AppRepository.get(context.applicationContext).state.value
+            if (!DeviceRolePolicy.shouldRunMonitoringService(snap.deviceRole, snap.isFirstRunCompleted)) {
+                MonitorForegroundService.cancelWatchdog(context)
+                return
+            }
             val started = MonitorForegroundService.startSafely(context)
             MonitorForegroundService.scheduleWatchdog(
                 context,
@@ -40,7 +48,11 @@ class BootAndWatchdogReceiver : BroadcastReceiver() {
             val channelId = "tempo_famiglia_warnings"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 nm.createNotificationChannel(
-                    NotificationChannel(channelId, "Avvisi", NotificationManager.IMPORTANCE_DEFAULT)
+                    NotificationChannel(
+                        channelId,
+                        context.getString(R.string.notif_channel_restart),
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    )
                 )
             }
             val openIntent = Intent(context, MainActivity::class.java).apply {
@@ -54,8 +66,8 @@ class BootAndWatchdogReceiver : BroadcastReceiver() {
             )
             val n = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                .setContentTitle("Riattiva Tempo Famiglia")
-                .setContentText("Tocca per riprendere il monitoraggio delle categorie dopo il riavvio.")
+                .setContentTitle(context.getString(R.string.notif_restart_title))
+                .setContentText(context.getString(R.string.notif_restart_text))
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .build()

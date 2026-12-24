@@ -1,12 +1,12 @@
 # DEPLOY — Server Tempo Famiglia (Docker / Coolify) e release Play Store
 
 > [!IMPORTANT]
-> Dalla **v1.8** l'app Android **non contiene più alcun server preconfigurato**. Ogni famiglia inserisce e verifica direttamente in app il proprio server HTTPS di sincronizzazione (es. `https://tempo.tuodominio.it`).
+> Dalla **v1.8** l'app Android **non contiene più alcun server preconfigurato**. Ogni genitore inserisce e verifica direttamente in app il proprio server HTTPS di sincronizzazione (es. `https://tempo.tuodominio.it`).
 
 ## Prerequisiti
 1. Repository GitHub dedicato (es. `tempo-famiglia`) contenente questa cartella. *(Gli APK/AAB in `dist/`, i dati in `server/data/`, `android/local.properties`, keystore/chiavi, file `.env` e log sono già esclusi da `.gitignore`.)*
 2. Un record DNS `A` (o `CNAME`) per il tuo sottodominio (es. `tempo.tuodominio.it`) puntato al server su cui ospiti il container.
-3. **Nessun server SMTP richiesto:** accesso e recupero PIN funzionano esclusivamente tramite **codice famiglia** (`TF-XXXX-XXXX-XXXX`).
+3. **Nessun server SMTP richiesto:** accesso e recupero PIN funzionano esclusivamente tramite **codice gruppo** (`TF-XXXX-XXXX-XXXX`).
 
 ---
 
@@ -24,7 +24,7 @@
    - Imposta il tuo dominio (es. `https://tempo.tuodominio.it`).
    - Lascia attivo Let's Encrypt automatico (HTTPS obbligatorio; l'app rifiuta `http://` tranne loopback per test locali).
 5. **Volume persistente:**
-   - Monta un volume persistente sul percorso interno **`/data`** (qui il server scrive atomicamente `state.json` con famiglie, hash HMAC-SHA256 salati dei codici famiglia, hash SHA-256 dei token, dispositivi e totali).
+   - Monta un volume persistente sul percorso interno **`/data`** (qui il server scrive atomicamente `state.json` con gruppi dispositivi, hash HMAC-SHA256 salati dei codici gruppo, hash SHA-256 dei token, dispositivi e totali).
 6. **Health check:**
    - Path: `/health`
    - Port: `3000`
@@ -69,7 +69,7 @@ Metti poi davanti un reverse proxy HTTPS (es. Caddy, Nginx o Traefik) che inoltr
 > Non sono necessarie variabili `SMTP_*` né `MAIL_FROM*`.  
 > Non inserire segreti reali in file `.md`, nel codice, in `Dockerfile` o nei log.  
 > Gli endpoint email (`POST /api/auth/request-code`, `verify-code`, `pin-reset/*`) restituiscono `410 Gone`. L'endpoint legacy `POST /api/families` restituisce `403`.  
-> Le famiglie già presenti in `/data/state.json` continuano a funzionare con i loro dispositivi/token esistenti.
+> I gruppi già presenti in `/data/state.json` continuano a funzionare con i loro dispositivi/token esistenti (gli endpoint `/api/families/*` restano invariati per retrocompatibilità).
 
 ---
 
@@ -79,10 +79,11 @@ Metti poi davanti un reverse proxy HTTPS (es. Caddy, Nginx o Traefik) che inoltr
 2. Controlla `GET https://tempo.tuodominio.it/privacy` → deve restituire `200` (`text/html; charset=utf-8`) con la privacy policy pubblica.
 3. Verifica `POST https://tempo.tuodominio.it/api/families` → deve restituire `403`.
 4. Verifica `POST https://tempo.tuodominio.it/api/auth/request-code` → deve restituire `410`.
-5. Installa l'app **v1.13** **nel solo profilo secondario della bambina** sul primo dispositivo.
-6. In onboarding inserisci `https://tempo.tuodominio.it`, premi **Verifica server** (esito atteso: `Server raggiungibile (tempo-famiglia v...)`), poi scegli **Crea una nuova famiglia** e conserva il codice `TF-XXXX-XXXX-XXXX` mostrato.
-7. Sul secondo dispositivo inserisci lo **stesso** indirizzo server, verifica `/health`, scegli **Collega con codice famiglia** e verifica la condivisione di categorie e minuti.
-8. Fai un riavvio/redeploy del container e verifica che i dati in `/data/state.json` persistano intatti.
+5. Installa l'app **v1.14** sul primo dispositivo. Al primo avvio scegli il ruolo: **Dispositivo del figlio** (controllato, con permessi di monitoraggio) oppure **Dispositivo del genitore** (controllo remoto senza monitoraggio; richiede il server personale).
+6. In onboarding inserisci `https://tempo.tuodominio.it`, premi **Verifica server** (esito atteso: `Server raggiungibile (tempo-famiglia v...)`), poi scegli **Crea un gruppo dispositivi** e conserva il codice gruppo `TF-XXXX-XXXX-XXXX` mostrato.
+7. Sul secondo dispositivo (del figlio o del genitore) inserisci lo **stesso** indirizzo server, verifica `/health`, scegli **Collega con codice gruppo** e verifica la condivisione di categorie, limiti e minuti.
+8. Verifica che sul **Dispositivo del genitore** non siano richiesti permessi di monitoraggio né avviato il servizio in primo piano, e che le modifiche fatte dal genitore si propaghino ai dispositivi del figlio.
+9. Fai un riavvio/redeploy del container e verifica che i dati in `/data/state.json` persistano intatti.
 
 ---
 
@@ -142,6 +143,6 @@ L'artifact firmato verrà generato in:
 
 1. Crea l'app con package `it.mereu.tempofamiglia`.
 2. Attiva **Play App Signing** (Google custodisce la chiave di distribuzione; la tua keystore resta la chiave di upload).
-3. Carica `app-release.aab` in *Test interni* / *Produzione* (dalla v1.13: `versionCode 14`, `versionName 1.13`, **target API 36 / Android 16**).
+3. Carica `app-release.aab` in *Test interni* / *Produzione* (dalla v1.14: `versionCode 15`, `versionName 1.14`, **target API 36 / Android 16**).
 4. Nella scheda dello store e nella guida utente indica chiaramente che per la sincronizzazione multi-dispositivo serve un server personale Tempo Famiglia HTTPS.
 5. Come URL **Norme sulla privacy** in Google Play Console indica `https://<tuo-dominio>/privacy` (es. `https://tempo.tuodominio.it/privacy`), esposto direttamente dal server (`GET /privacy`, con contatto privacy `sebastianomereu02@gmail.com` configurato in [`server/src/privacy.js`](server/src/privacy.js)).

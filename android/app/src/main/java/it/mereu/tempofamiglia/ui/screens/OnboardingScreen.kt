@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +29,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
@@ -55,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -64,15 +68,20 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import it.mereu.tempofamiglia.R
 import it.mereu.tempofamiglia.data.ApiResult
 import it.mereu.tempofamiglia.data.AppRepository
 import it.mereu.tempofamiglia.data.ServerDefaults
 import it.mereu.tempofamiglia.domain.AuthValidation
+import it.mereu.tempofamiglia.domain.DeviceRole
+import it.mereu.tempofamiglia.domain.DeviceRolePolicy
 import it.mereu.tempofamiglia.domain.PinCrypto
 import it.mereu.tempofamiglia.domain.SeedDefaults
 import it.mereu.tempofamiglia.domain.ServerGuideInfo
 import it.mereu.tempofamiglia.domain.StepNavState
 import it.mereu.tempofamiglia.domain.UrlPolicy
+import it.mereu.tempofamiglia.domain.UsageMode
+import it.mereu.tempofamiglia.ui.UiStrings
 import it.mereu.tempofamiglia.ui.components.ChildAvatar
 import it.mereu.tempofamiglia.ui.components.ElevatedHeroCard
 import it.mereu.tempofamiglia.ui.components.PersonalServerBenefitsCard
@@ -87,6 +96,8 @@ import it.mereu.tempofamiglia.ui.theme.parseHexColor
 import kotlinx.coroutines.launch
 
 private enum class OnboardingStep {
+    WHO,
+    MINOR_ROLE,
     PROFILE,
     PIN,
     SERVER,
@@ -105,14 +116,17 @@ fun OnboardingScreen(
     val snap = repo.state.value
     val ext = TempoTheme.extended
 
-    var stepState by remember { mutableStateOf(StepNavState(listOf(OnboardingStep.PROFILE))) }
+    var stepState by remember { mutableStateOf(StepNavState(listOf(OnboardingStep.WHO))) }
     val predictiveBackState = rememberPredictiveBackState()
 
-    var childName by remember { mutableStateOf(snap.config.childName) }
+    var selectedUsageMode by remember { mutableStateOf<UsageMode?>(null) }
+    var selectedRole by remember { mutableStateOf<DeviceRole?>(null) }
+    var profileName by remember { mutableStateOf(snap.config.childName) }
     var avatarColor by remember { mutableStateOf(snap.config.avatarColorHex) }
     var deviceName by remember { mutableStateOf(snap.deviceName) }
     var pin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
+    var skippedPin by remember { mutableStateOf(false) }
     var serverUrlInput by remember { mutableStateOf(snap.serverUrl) }
     var verifiedServerUrl by remember { mutableStateOf<String?>(null) }
     var checkingServer by remember { mutableStateOf(false) }
@@ -120,39 +134,60 @@ fun OnboardingScreen(
     var healthMessage by remember { mutableStateOf<String?>(null) }
     var createdServerUrl by remember { mutableStateOf("") }
     var familyCodeInput by remember { mutableStateOf("") }
+    var groupLabelInput by remember { mutableStateOf("") }
     var createdFamilyCode by remember { mutableStateOf<String?>(null) }
     var copiedFeedback by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
+    val activeUsageMode = selectedUsageMode ?: UsageMode.MINOR
+    val activeRole = selectedRole ?: DeviceRole.CHILD
+    val isSelfMode = activeUsageMode == UsageMode.SELF && activeRole == DeviceRole.CHILD
+    val isParentMode = activeRole == DeviceRole.PARENT
+
     val normalizedServerUrl = UrlPolicy.normalizeServerUrl(serverUrlInput)
-    val serverValidationError = if (serverUrlInput.isBlank()) null else UrlPolicy.validateServerUrl(normalizedServerUrl)
+    val serverValidationError = if (serverUrlInput.isBlank()) null else UiStrings.urlValidationError(context, normalizedServerUrl)
     val isServerVerified = verifiedServerUrl != null && verifiedServerUrl == normalizedServerUrl
 
     fun copyToClipboard(text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        cm.setPrimaryClip(ClipData.newPlainText("Codice famiglia", text))
+        cm.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.onb_clipboard_group_code), text))
         copiedFeedback = true
     }
 
     fun validatePinInputs(): Boolean {
         if (!PinCrypto.isValidPinFormat(pin)) {
-            error = "Il PIN deve avere tra 4 e 6 cifre."
+            error = context.getString(R.string.pin_err_format)
             return false
         }
         if (pin != confirmPin) {
-            error = "I due PIN non coincidono."
+            error = context.getString(R.string.pin_err_mismatch)
             return false
         }
         return true
     }
 
-    fun saveProfileAndPin(): Boolean {
-        if (!validatePinInputs()) return false
-        val cleanName = childName.trim().ifEmpty { "Bambina" }
+    fun persistModeRolePinAndDevice(): Boolean {
         val cleanDevice = deviceName.trim().ifEmpty { snap.deviceName }
-        repo.store.setPin(pin)
+        if (isSelfMode && skippedPin) {
+            repo.store.clearPin()
+        } else {
+            if (!validatePinInputs()) return false
+            repo.store.setPin(pin)
+        }
+        repo.setUsageModeAndRole(activeUsageMode, activeRole, applyServiceState = false)
         repo.store.setDeviceName(cleanDevice)
+        return true
+    }
+
+    fun persistProfileModeRolePin(): Boolean {
+        if (!persistModeRolePinAndDevice()) return false
+        val fallback = if (isSelfMode) {
+            context.getString(R.string.common_profile_default_self)
+        } else {
+            context.getString(R.string.common_profile_default_minor)
+        }
+        val cleanName = profileName.trim().ifEmpty { fallback }
         repo.updateProfile(cleanName, avatarColor, snap.config.warningThresholdMinutes)
         return true
     }
@@ -169,18 +204,26 @@ fun OnboardingScreen(
         }
     )
 
-    val topBarTitle = when (currentStep) {
-        OnboardingStep.PROFILE -> "Tempo Famiglia"
-        OnboardingStep.PIN -> "PIN genitore"
-        OnboardingStep.SERVER -> "Server e famiglia"
-        OnboardingStep.JOIN_CODE -> "Collega famiglia"
-        OnboardingStep.CREATED_CODE -> "Codice famiglia"
-    }
+    val topBarTitle = stringResource(
+        when (currentStep) {
+            OnboardingStep.WHO -> R.string.onb_title_who
+            OnboardingStep.MINOR_ROLE -> R.string.onb_title_minor_role
+            OnboardingStep.PROFILE -> when {
+                isParentMode -> R.string.onb_title_profile_parent
+                isSelfMode -> R.string.onb_title_profile_self
+                else -> R.string.onb_title_profile_minor
+            }
+            OnboardingStep.PIN -> if (isSelfMode) R.string.onb_title_pin_self else R.string.onb_title_pin_minor
+            OnboardingStep.SERVER -> R.string.onb_title_server
+            OnboardingStep.JOIN_CODE -> R.string.onb_title_join
+            OnboardingStep.CREATED_CODE -> R.string.onb_title_created
+        }
+    )
     val stepBadge = when (currentStep) {
-        OnboardingStep.PROFILE -> "1/3"
-        OnboardingStep.PIN -> "2/3"
-        OnboardingStep.SERVER -> "3/3"
-        OnboardingStep.JOIN_CODE -> "3/3"
+        OnboardingStep.WHO, OnboardingStep.MINOR_ROLE -> "1/4"
+        OnboardingStep.PROFILE -> "2/4"
+        OnboardingStep.PIN -> "3/4"
+        OnboardingStep.SERVER, OnboardingStep.JOIN_CODE -> "4/4"
         OnboardingStep.CREATED_CODE -> null
     }
 
@@ -207,7 +250,7 @@ fun OnboardingScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Indietro"
+                                contentDescription = stringResource(R.string.common_back)
                             )
                         }
                     }
@@ -261,18 +304,172 @@ fun OnboardingScreen(
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     when (step) {
+                        OnboardingStep.WHO -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = stringResource(R.string.onb_who_heading),
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    text = stringResource(R.string.onb_who_subtitle),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            RoleChoiceCard(
+                                title = stringResource(R.string.onb_who_self_title),
+                                badge = stringResource(R.string.onb_who_self_badge),
+                                description = stringResource(R.string.onb_who_self_desc),
+                                icon = Icons.Rounded.Person,
+                                selected = selectedUsageMode == UsageMode.SELF,
+                                onClick = {
+                                    selectedUsageMode = UsageMode.SELF
+                                    selectedRole = DeviceRole.CHILD
+                                    profileName = context.getString(R.string.common_profile_default_self)
+                                    error = null
+                                }
+                            )
+
+                            RoleChoiceCard(
+                                title = stringResource(R.string.onb_who_minor_title),
+                                badge = stringResource(R.string.onb_who_minor_badge),
+                                description = stringResource(R.string.onb_who_minor_desc),
+                                icon = Icons.Rounded.Phone,
+                                selected = selectedUsageMode == UsageMode.MINOR,
+                                onClick = {
+                                    selectedUsageMode = UsageMode.MINOR
+                                    skippedPin = false
+                                    profileName = context.getString(R.string.common_profile_default_minor)
+                                    error = null
+                                }
+                            )
+
+                            SurfaceCard(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Info,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = stringResource(R.string.onb_who_info_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.onb_who_info_desc),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    error = null
+                                    when (selectedUsageMode) {
+                                        UsageMode.SELF -> {
+                                            selectedRole = DeviceRole.CHILD
+                                            stepState = stepState.push(OnboardingStep.PROFILE)
+                                        }
+                                        UsageMode.MINOR -> {
+                                            stepState = stepState.push(OnboardingStep.MINOR_ROLE)
+                                        }
+                                        null -> Unit
+                                    }
+                                },
+                                enabled = selectedUsageMode != null,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                            ) {
+                                Text(stringResource(R.string.common_continue))
+                            }
+                        }
+
+                        OnboardingStep.MINOR_ROLE -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = stringResource(R.string.onb_minor_heading),
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    text = stringResource(R.string.onb_minor_subtitle),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            RoleChoiceCard(
+                                title = stringResource(R.string.role_minor_child_label),
+                                badge = stringResource(R.string.onb_badge_controlled),
+                                description = stringResource(R.string.onb_child_desc),
+                                icon = Icons.Rounded.Phone,
+                                selected = selectedRole == DeviceRole.CHILD,
+                                onClick = {
+                                    selectedRole = DeviceRole.CHILD
+                                    error = null
+                                }
+                            )
+
+                            RoleChoiceCard(
+                                title = stringResource(R.string.role_minor_parent_label),
+                                badge = stringResource(R.string.onb_badge_remote),
+                                description = stringResource(R.string.onb_parent_desc),
+                                icon = Icons.Rounded.Person,
+                                selected = selectedRole == DeviceRole.PARENT,
+                                onClick = {
+                                    selectedRole = DeviceRole.PARENT
+                                    error = null
+                                }
+                            )
+
+                            Button(
+                                onClick = {
+                                    error = null
+                                    if (selectedRole != null) {
+                                        stepState = stepState.push(OnboardingStep.PROFILE)
+                                    }
+                                },
+                                enabled = selectedRole != null,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                            ) {
+                                Text(stringResource(R.string.common_continue))
+                            }
+                        }
+
                         OnboardingStep.PROFILE -> {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                ChildAvatar(name = childName.ifBlank { "B" }, colorHex = avatarColor, size = 56.dp)
+                                ChildAvatar(name = profileName.ifBlank { "P" }, colorHex = avatarColor, size = 56.dp)
                                 Spacer(Modifier.width(16.dp))
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        text = "Benvenuto",
+                                        text = UiStrings.usageRoleLabel(context, activeUsageMode, activeRole),
                                         style = MaterialTheme.typography.headlineSmall,
                                         color = MaterialTheme.colorScheme.onBackground
                                     )
                                     Text(
-                                        text = "Installa solo nel profilo secondario della bambina.",
+                                        text = stringResource(
+                                            when {
+                                                isParentMode -> R.string.onb_profile_sub_parent
+                                                isSelfMode -> R.string.onb_profile_sub_self
+                                                else -> R.string.onb_profile_sub_child
+                                            }
+                                        ),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -295,12 +492,21 @@ fun OnboardingScreen(
                                     )
                                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Text(
-                                            text = "Sincronizzazione con codice famiglia",
+                                            text = stringResource(
+                                                if (isParentMode) R.string.onb_profile_info_title_parent
+                                                else R.string.onb_profile_info_title_sync
+                                            ),
                                             style = MaterialTheme.typography.titleSmall,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
                                         Text(
-                                            text = "Crea una famiglia per ottenere un codice univoco oppure inserisci quello già generato per condividere categorie e limiti tra tablet e telefoni. Il profilo primario dei genitori non viene toccato.",
+                                            text = stringResource(
+                                                when {
+                                                    isParentMode -> R.string.onb_profile_info_desc_parent
+                                                    isSelfMode -> R.string.onb_profile_info_desc_self
+                                                    else -> R.string.onb_profile_info_desc_child
+                                                }
+                                            ),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
@@ -318,19 +524,26 @@ fun OnboardingScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         StatusBadge(
-                                            text = "1",
+                                            text = "2",
                                             textColor = MaterialTheme.colorScheme.onPrimary,
                                             backgroundColor = MaterialTheme.colorScheme.primary
                                         )
                                         Text(
-                                            text = "Profilo",
+                                            text = stringResource(R.string.onb_profile_card_title),
                                             style = MaterialTheme.typography.titleMedium
                                         )
                                     }
                                     OutlinedTextField(
-                                        value = childName,
-                                        onValueChange = { childName = it },
-                                        label = { Text("Nome della bambina") },
+                                        value = profileName,
+                                        onValueChange = { profileName = it },
+                                        label = {
+                                            Text(
+                                                stringResource(
+                                                    if (isSelfMode) R.string.onb_profile_name_self
+                                                    else R.string.onb_profile_name_minor
+                                                )
+                                            )
+                                        },
                                         singleLine = true,
                                         shape = MaterialTheme.shapes.medium,
                                         modifier = Modifier.fillMaxWidth()
@@ -338,25 +551,36 @@ fun OnboardingScreen(
                                     OutlinedTextField(
                                         value = deviceName,
                                         onValueChange = { deviceName = it },
-                                        label = { Text("Nome di questo dispositivo (es. Galaxy Tab S8)") },
+                                        label = {
+                                            Text(
+                                                stringResource(
+                                                    when {
+                                                        isParentMode -> R.string.onb_device_name_parent
+                                                        isSelfMode -> R.string.onb_device_name_self
+                                                        else -> R.string.onb_device_name_child
+                                                    }
+                                                )
+                                            )
+                                        },
                                         singleLine = true,
                                         shape = MaterialTheme.shapes.medium,
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                     Text(
-                                        text = "Colore avatar",
+                                        text = stringResource(R.string.onb_avatar_color),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         SeedDefaults.CATEGORY_COLORS.take(6).forEachIndexed { idx, hex ->
                                             val selected = hex == avatarColor
+                                            val colorCd = stringResource(R.string.common_avatar_color_cd, idx + 1)
                                             Box(
                                                 modifier = Modifier
                                                     .size(48.dp)
                                                     .clip(CircleShape)
                                                     .clickable { avatarColor = hex }
-                                                    .semantics { contentDescription = "Colore avatar ${idx + 1}" },
+                                                    .semantics { contentDescription = colorCd },
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Box(
@@ -374,7 +598,7 @@ fun OnboardingScreen(
                                                     if (selected) {
                                                         Icon(
                                                             imageVector = Icons.Rounded.Check,
-                                                            contentDescription = "Selezionato",
+                                                            contentDescription = stringResource(R.string.common_selected),
                                                             tint = Color.White,
                                                             modifier = Modifier.size(18.dp)
                                                         )
@@ -395,7 +619,7 @@ fun OnboardingScreen(
                                     .fillMaxWidth()
                                     .height(52.dp)
                             ) {
-                                Text("Continua")
+                                Text(stringResource(R.string.common_continue))
                             }
                         }
 
@@ -410,17 +634,23 @@ fun OnboardingScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         StatusBadge(
-                                            text = "2",
+                                            text = "3",
                                             textColor = MaterialTheme.colorScheme.onPrimary,
                                             backgroundColor = MaterialTheme.colorScheme.primary
                                         )
                                         Text(
-                                            text = "PIN genitore locale",
+                                            text = stringResource(
+                                                if (isSelfMode) R.string.onb_pin_card_title_self
+                                                else R.string.onb_pin_card_title_minor
+                                            ),
                                             style = MaterialTheme.typography.titleMedium
                                         )
                                     }
                                     Text(
-                                        text = "Protegge categorie, limiti e app su questo dispositivo (hash salato PBKDF2, mai in chiaro).",
+                                        text = stringResource(
+                                            if (isSelfMode) R.string.onb_pin_card_desc_self
+                                            else R.string.onb_pin_card_desc_minor
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -432,7 +662,7 @@ fun OnboardingScreen(
                                                 error = null
                                             }
                                         },
-                                        label = { Text("Scegli un PIN (4–6 cifre)") },
+                                        label = { Text(stringResource(R.string.onb_pin_choose)) },
                                         visualTransformation = PasswordVisualTransformation(),
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                                         singleLine = true,
@@ -447,7 +677,7 @@ fun OnboardingScreen(
                                                 error = null
                                             }
                                         },
-                                        label = { Text("Conferma PIN") },
+                                        label = { Text(stringResource(R.string.onb_pin_confirm)) },
                                         visualTransformation = PasswordVisualTransformation(),
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                                         singleLine = true,
@@ -475,6 +705,7 @@ fun OnboardingScreen(
                                 onClick = {
                                     error = null
                                     if (validatePinInputs()) {
+                                        skippedPin = false
                                         stepState = stepState.push(OnboardingStep.SERVER)
                                     }
                                 },
@@ -482,15 +713,38 @@ fun OnboardingScreen(
                                     .fillMaxWidth()
                                     .height(52.dp)
                             ) {
-                                Text("Continua")
+                                Text(
+                                    stringResource(
+                                        if (isSelfMode) R.string.onb_pin_continue_with
+                                        else R.string.common_continue
+                                    )
+                                )
+                            }
+
+                            if (isSelfMode) {
+                                OutlinedButton(
+                                    onClick = {
+                                        error = null
+                                        skippedPin = true
+                                        pin = ""
+                                        confirmPin = ""
+                                        stepState = stepState.push(OnboardingStep.SERVER)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                ) {
+                                    Text(stringResource(R.string.onb_pin_skip_self))
+                                }
                             }
                         }
 
                         OnboardingStep.SERVER -> {
                             PersonalServerBenefitsCard(
                                 enabled = !busy,
+                                showLocalModeNote = DeviceRolePolicy.allowsLocalMode(activeRole),
                                 onOpenGuideFailed = {
-                                    error = "Nessun browser disponibile su questo profilo. Apri la guida da un altro dispositivo: ${ServerGuideInfo.GUIDE_URL}"
+                                    error = context.getString(R.string.server_no_browser_error, ServerGuideInfo.GUIDE_URL)
                                 }
                             )
 
@@ -504,17 +758,17 @@ fun OnboardingScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         StatusBadge(
-                                            text = "3",
+                                            text = "4",
                                             textColor = MaterialTheme.colorScheme.onPrimary,
                                             backgroundColor = MaterialTheme.colorScheme.primary
                                         )
                                         Text(
-                                            text = "Server personale e famiglia",
+                                            text = stringResource(R.string.onb_server_card_title),
                                             style = MaterialTheme.typography.titleMedium
                                         )
                                     }
                                     Text(
-                                        text = ServerDefaults.SERVER_EXPLANATION_TEXT,
+                                        text = stringResource(R.string.server_explanation),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -530,7 +784,7 @@ fun OnboardingScreen(
                                                 healthMessage = null
                                             }
                                         },
-                                        label = { Text("Indirizzo del tuo server (HTTPS)") },
+                                        label = { Text(stringResource(R.string.onb_server_url_label)) },
                                         placeholder = { Text(ServerDefaults.PLACEHOLDER_SERVER_URL) },
                                         keyboardOptions = KeyboardOptions(
                                             keyboardType = KeyboardType.Uri,
@@ -538,7 +792,10 @@ fun OnboardingScreen(
                                         ),
                                         isError = serverValidationError != null,
                                         supportingText = {
-                                            Text(serverValidationError ?: "Esempio: ${ServerDefaults.PLACEHOLDER_SERVER_URL}")
+                                            Text(
+                                                serverValidationError
+                                                    ?: stringResource(R.string.onb_server_url_example, ServerDefaults.PLACEHOLDER_SERVER_URL)
+                                            )
                                         },
                                         singleLine = true,
                                         shape = MaterialTheme.shapes.medium,
@@ -550,7 +807,7 @@ fun OnboardingScreen(
                                             error = null
                                             val targetUrl = UrlPolicy.normalizeServerUrl(serverUrlInput)
                                             serverUrlInput = targetUrl
-                                            val vErr = UrlPolicy.validateServerUrl(targetUrl)
+                                            val vErr = UiStrings.urlValidationError(context, targetUrl)
                                             if (vErr != null) {
                                                 verifiedServerUrl = null
                                                 healthOk = false
@@ -564,7 +821,8 @@ fun OnboardingScreen(
                                                     is ApiResult.Ok -> {
                                                         verifiedServerUrl = targetUrl
                                                         healthOk = true
-                                                        healthMessage = UrlPolicy.formatHealthOkMessage(
+                                                        healthMessage = UiStrings.healthOkMessage(
+                                                            context,
                                                             r.data.app,
                                                             r.data.version
                                                         )
@@ -572,7 +830,7 @@ fun OnboardingScreen(
                                                     is ApiResult.Err -> {
                                                         verifiedServerUrl = null
                                                         healthOk = false
-                                                        healthMessage = UrlPolicy.mapHealthErrorMessage(r.code, r.message)
+                                                        healthMessage = UiStrings.healthErrorMessage(context, r.code, r.message)
                                                     }
                                                 }
                                                 checkingServer = false
@@ -590,7 +848,12 @@ fun OnboardingScreen(
                                             )
                                             Spacer(Modifier.width(8.dp))
                                         }
-                                        Text(if (checkingServer) "Verifica in corso…" else "Verifica server")
+                                        Text(
+                                            stringResource(
+                                                if (checkingServer) R.string.onb_verifying_server
+                                                else R.string.onb_verify_server
+                                            )
+                                        )
                                     }
 
                                     if (healthMessage != null) {
@@ -604,7 +867,10 @@ fun OnboardingScreen(
                                             ) {
                                                 Icon(
                                                     imageVector = if (healthOk) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
-                                                    contentDescription = if (healthOk) "Server verificato" else "Errore server",
+                                                    contentDescription = stringResource(
+                                                        if (healthOk) R.string.onb_server_verified_cd
+                                                        else R.string.onb_server_error_cd
+                                                    ),
                                                     tint = if (healthOk) ext.success else MaterialTheme.colorScheme.error,
                                                     modifier = Modifier.size(20.dp)
                                                 )
@@ -620,7 +886,7 @@ fun OnboardingScreen(
 
                                     if (!isServerVerified) {
                                         Text(
-                                            text = "Verifica prima il tuo server per abilitare creazione o collegamento.",
+                                            text = stringResource(R.string.onb_verify_first_hint),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -629,12 +895,13 @@ fun OnboardingScreen(
                                     Button(
                                         onClick = {
                                             error = null
-                                            if (!saveProfileAndPin()) return@Button
+                                            if (!persistProfileModeRolePin()) return@Button
                                             val cleanDevice = deviceName.trim().ifEmpty { snap.deviceName }
                                             val targetUrl = normalizedServerUrl
+                                            val lbl = profileName.trim()
                                             busy = true
                                             scope.launch {
-                                                when (val r = repo.createFamily(targetUrl, cleanDevice)) {
+                                                when (val r = repo.createFamily(targetUrl, cleanDevice, groupLabel = lbl)) {
                                                     is ApiResult.Ok -> {
                                                         val formatted = AuthValidation.formatFamilyCode(r.data.familyCode)
                                                             ?: r.data.familyCode
@@ -643,7 +910,7 @@ fun OnboardingScreen(
                                                         stepState = stepState.replaceRoot(OnboardingStep.CREATED_CODE)
                                                     }
                                                     is ApiResult.Err -> {
-                                                        error = AuthValidation.mapAuthErrorMessage(r.code, r.message)
+                                                        error = UiStrings.authErrorMessage(context, r.code, r.message)
                                                     }
                                                 }
                                                 busy = false
@@ -654,12 +921,18 @@ fun OnboardingScreen(
                                             .fillMaxWidth()
                                             .height(52.dp)
                                     ) {
-                                        Text(if (busy) "Creazione in corso…" else "Crea una nuova famiglia")
+                                        Text(
+                                            stringResource(
+                                                if (busy) R.string.onb_creating_group
+                                                else R.string.onb_create_group
+                                            )
+                                        )
                                     }
 
                                     FilledTonalButton(
                                         onClick = {
                                             error = null
+                                            groupLabelInput = profileName
                                             stepState = stepState.push(OnboardingStep.JOIN_CODE)
                                         },
                                         enabled = !busy && !checkingServer && isServerVerified,
@@ -667,7 +940,7 @@ fun OnboardingScreen(
                                             .fillMaxWidth()
                                             .height(48.dp)
                                     ) {
-                                        Text("Collega con codice famiglia")
+                                        Text(stringResource(R.string.onb_join_group_btn))
                                     }
                                 }
                             }
@@ -686,20 +959,44 @@ fun OnboardingScreen(
                                 }
                             }
 
-                            OutlinedButton(
-                                onClick = {
-                                    error = null
-                                    if (saveProfileAndPin()) {
-                                        repo.store.setFirstRunCompleted(true)
-                                        onCompleted()
+                            if (DeviceRolePolicy.allowsLocalMode(activeRole)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        error = null
+                                        if (persistProfileModeRolePin()) {
+                                            repo.store.setFirstRunCompleted(true)
+                                            onCompleted()
+                                        }
+                                    },
+                                    enabled = !busy,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                ) {
+                                    Text(stringResource(R.string.onb_use_local_btn))
+                                }
+                            } else {
+                                SurfaceCard(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Info,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.onb_parent_requires_server),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
-                                },
-                                enabled = !busy,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                            ) {
-                                Text("Usa senza account su questo dispositivo")
+                                }
                             }
                         }
 
@@ -710,13 +1007,21 @@ fun OnboardingScreen(
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     Text(
-                                        text = "Inserisci codice famiglia",
+                                        text = stringResource(R.string.onb_join_title),
                                         style = MaterialTheme.typography.titleMedium
                                     )
                                     Text(
-                                        text = "Server verificato: $normalizedServerUrl",
+                                        text = stringResource(R.string.onb_join_verified_server, normalizedServerUrl),
                                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    OutlinedTextField(
+                                        value = groupLabelInput,
+                                        onValueChange = { groupLabelInput = it },
+                                        label = { Text(stringResource(R.string.onb_group_name_optional)) },
+                                        singleLine = true,
+                                        shape = MaterialTheme.shapes.medium,
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                     OutlinedTextField(
                                         value = familyCodeInput,
@@ -724,8 +1029,8 @@ fun OnboardingScreen(
                                             familyCodeInput = it
                                             error = null
                                         },
-                                        label = { Text("Codice famiglia") },
-                                        placeholder = { Text("TF-XXXX-XXXX-XXXX") },
+                                        label = { Text(stringResource(R.string.onb_group_code_label)) },
+                                        placeholder = { Text(stringResource(R.string.onb_group_code_placeholder)) },
                                         keyboardOptions = KeyboardOptions(
                                             capitalization = KeyboardCapitalization.Characters,
                                             autoCorrectEnabled = false
@@ -737,22 +1042,29 @@ fun OnboardingScreen(
                                     Button(
                                         onClick = {
                                             error = null
-                                            if (!saveProfileAndPin()) return@Button
+                                            if (!persistModeRolePinAndDevice()) return@Button
                                             if (!AuthValidation.isValidFamilyCode(familyCodeInput)) {
-                                                error = "Inserisci un codice famiglia valido (es. TF-XXXX-XXXX-XXXX)."
+                                                error = context.getString(R.string.repo_err_invalid_group_code)
                                                 return@Button
                                             }
                                             val cleanDevice = deviceName.trim().ifEmpty { snap.deviceName }
                                             val targetUrl = normalizedServerUrl
                                             busy = true
                                             scope.launch {
-                                                when (val r = repo.joinFamily(targetUrl, familyCodeInput, cleanDevice)) {
+                                                when (
+                                                    val r = repo.joinFamily(
+                                                        serverUrl = targetUrl,
+                                                        rawFamilyCode = familyCodeInput,
+                                                        deviceName = cleanDevice,
+                                                        groupLabel = groupLabelInput.trim()
+                                                    )
+                                                ) {
                                                     is ApiResult.Ok -> {
                                                         repo.store.setFirstRunCompleted(true)
                                                         onCompleted()
                                                     }
                                                     is ApiResult.Err -> {
-                                                        error = AuthValidation.mapAuthErrorMessage(r.code, r.message)
+                                                        error = UiStrings.authErrorMessage(context, r.code, r.message)
                                                     }
                                                 }
                                                 busy = false
@@ -763,7 +1075,12 @@ fun OnboardingScreen(
                                             .fillMaxWidth()
                                             .height(52.dp)
                                     ) {
-                                        Text(if (busy) "Collegamento…" else "Collega dispositivo")
+                                        Text(
+                                            stringResource(
+                                                if (busy) R.string.onb_connecting
+                                                else R.string.onb_connect_device
+                                            )
+                                        )
                                     }
                                     TextButton(
                                         onClick = {
@@ -775,7 +1092,7 @@ fun OnboardingScreen(
                                             .align(Alignment.CenterHorizontally)
                                             .heightIn(min = 48.dp)
                                     ) {
-                                        Text("Torna indietro")
+                                        Text(stringResource(R.string.onb_go_back))
                                     }
                                 }
                             }
@@ -803,14 +1120,14 @@ fun OnboardingScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Spacer(Modifier.height(8.dp))
-                                ChildAvatar(name = childName.ifBlank { "B" }, colorHex = avatarColor, size = 64.dp)
+                                ChildAvatar(name = profileName.ifBlank { "P" }, colorHex = avatarColor, size = 64.dp)
                                 Text(
-                                    text = "Famiglia creata!",
+                                    text = stringResource(R.string.onb_created_heading),
                                     style = MaterialTheme.typography.headlineSmall,
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
                                 Text(
-                                    text = "Salva subito questo codice famiglia in un posto sicuro.",
+                                    text = stringResource(R.string.onb_created_subtitle),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
@@ -828,7 +1145,7 @@ fun OnboardingScreen(
                                         verticalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
                                         Text(
-                                            text = "Il tuo codice famiglia",
+                                            text = stringResource(R.string.onb_created_code_label),
                                             style = MaterialTheme.typography.labelLarge,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
@@ -843,7 +1160,7 @@ fun OnboardingScreen(
                                         )
                                         if (createdServerUrl.isNotBlank()) {
                                             Text(
-                                                text = "Server collegato: $createdServerUrl",
+                                                text = stringResource(R.string.onb_created_server_label, createdServerUrl),
                                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
                                                 textAlign = TextAlign.Center
@@ -859,7 +1176,12 @@ fun OnboardingScreen(
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Spacer(Modifier.width(8.dp))
-                                            Text(if (copiedFeedback) "Codice copiato" else "Copia codice")
+                                            Text(
+                                                stringResource(
+                                                    if (copiedFeedback) R.string.onb_code_copied
+                                                    else R.string.onb_copy_code
+                                                )
+                                            )
                                         }
                                     }
                                 }
@@ -875,17 +1197,17 @@ fun OnboardingScreen(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Warning,
-                                            contentDescription = "Attenzione",
+                                            contentDescription = null,
                                             tint = ext.warning
                                         )
                                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text(
-                                                text = "Importante: conservalo con cura",
+                                                text = stringResource(R.string.onb_created_warn_title),
                                                 style = MaterialTheme.typography.titleSmall,
                                                 color = ext.onWarningContainer
                                             )
                                             Text(
-                                                text = "Il server conserva solo l'hash del codice e non può recuperarlo in chiaro. Ti servirà per collegare altri dispositivi e per ripristinare il PIN genitore se dovessi dimenticarlo.",
+                                                text = stringResource(R.string.onb_created_warn_desc),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = ext.onWarningContainer
                                             )
@@ -903,7 +1225,7 @@ fun OnboardingScreen(
                                         .fillMaxWidth()
                                         .height(52.dp)
                                 ) {
-                                    Text("Ho salvato il codice, continua")
+                                    Text(stringResource(R.string.onb_created_done_btn))
                                 }
                             }
                         }
@@ -912,6 +1234,87 @@ fun OnboardingScreen(
                     Spacer(Modifier.height(16.dp))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun RoleChoiceCard(
+    title: String,
+    badge: String,
+    description: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val ext = TempoTheme.extended
+    val container = if (selected) MaterialTheme.colorScheme.primaryContainer else ext.cardContainer
+    val onContainer = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+    val border = BorderStroke(
+        width = if (selected) 2.dp else 1.dp,
+        color = if (selected) MaterialTheme.colorScheme.primary else ext.cardBorder
+    )
+    SurfaceCard(
+        modifier = Modifier.clickable(onClick = onClick),
+        containerColor = container,
+        contentColor = onContainer,
+        border = border
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.primaryContainer
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (selected) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = onContainer
+                    )
+                    StatusBadge(
+                        text = badge,
+                        textColor = if (selected) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onPrimaryContainer,
+                        backgroundColor = if (selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.primaryContainer
+                    )
+                }
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = stringResource(R.string.common_selected),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (selected) onContainer.copy(alpha = 0.9f) else MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

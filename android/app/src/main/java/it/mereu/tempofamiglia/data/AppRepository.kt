@@ -7,21 +7,31 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.util.LruCache
+import it.mereu.tempofamiglia.R
 import it.mereu.tempofamiglia.domain.AppAssignmentMode
 import it.mereu.tempofamiglia.domain.AuthValidation
 import it.mereu.tempofamiglia.domain.CategoryRule
 import it.mereu.tempofamiglia.domain.ConfigMutations
 import it.mereu.tempofamiglia.domain.DailySummary
 import it.mereu.tempofamiglia.domain.DeviceLimitMode
+import it.mereu.tempofamiglia.domain.DeviceRole
+import it.mereu.tempofamiglia.domain.DeviceRolePolicy
 import it.mereu.tempofamiglia.domain.DowntimeRule
 import it.mereu.tempofamiglia.domain.ExtraTimeTarget
 import it.mereu.tempofamiglia.domain.FamilyConfig
 import it.mereu.tempofamiglia.domain.LimitEngine
+import it.mereu.tempofamiglia.domain.LimitExemptions
+import it.mereu.tempofamiglia.domain.PermissionSnapshot
 import it.mereu.tempofamiglia.domain.PinCrypto
+import it.mereu.tempofamiglia.domain.SeedDefaults
 import it.mereu.tempofamiglia.domain.StatsEngine
 import it.mereu.tempofamiglia.domain.StatsReport
 import it.mereu.tempofamiglia.domain.UrlPolicy
+import it.mereu.tempofamiglia.domain.UsageMode
+import it.mereu.tempofamiglia.engine.MonitorController
+import it.mereu.tempofamiglia.engine.MonitorForegroundService
 import it.mereu.tempofamiglia.engine.PermissionHelper
+import it.mereu.tempofamiglia.ui.UiStrings
 import it.mereu.tempofamiglia.widget.TempoWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,8 +82,19 @@ class AppRepository private constructor(context: Context) {
         }
     }
 
-    fun upsertCategory(category: CategoryRule) = mutateConfig { cfg, now, dev ->
-        ConfigMutations.upsertCategory(cfg, category, now, dev)
+    fun upsertCategory(
+        category: CategoryRule,
+        exemptFromGlobal: Boolean? = null,
+        exemptFromDevice: Boolean? = null
+    ) = mutateConfig { cfg, now, dev ->
+        ConfigMutations.upsertCategory(
+            config = cfg,
+            category = category,
+            nowMs = now,
+            deviceId = dev,
+            exemptFromGlobal = exemptFromGlobal,
+            exemptFromDevice = exemptFromDevice
+        )
     }
 
     fun deleteCategory(categoryId: String) = mutateConfig { cfg, now, dev ->
@@ -92,12 +113,48 @@ class AppRepository private constructor(context: Context) {
         ConfigMutations.setDefaultCategory(cfg, categoryId, now, dev)
     }
 
-    fun setAppAssignment(packageName: String, mode: AppAssignmentMode) = mutateConfig { cfg, now, dev ->
-        ConfigMutations.setAppAssignment(cfg, packageName, mode, now, dev)
+    fun setAppAssignment(packageName: String, mode: AppAssignmentMode) {
+        if (mode is AppAssignmentMode.Default || mode is AppAssignmentMode.Exempt) {
+            store.dismissSeedSuggestion(packageName)
+        }
+        mutateConfig { cfg, now, dev ->
+            ConfigMutations.setAppAssignment(cfg, packageName, mode, now, dev)
+        }
+    }
+
+    fun removeAppAssignment(packageName: String, clearOverride: Boolean = true) {
+        store.dismissSeedSuggestion(packageName)
+        mutateConfig { cfg, now, dev ->
+            ConfigMutations.removeAppAssignment(cfg, packageName, clearOverride, now, dev)
+        }
+    }
+
+    fun dismissSeedSuggestion(packageName: String) {
+        store.dismissSeedSuggestion(packageName)
     }
 
     fun setAppOverride(packageName: String, limitMinutes: Int?) = mutateConfig { cfg, now, dev ->
         ConfigMutations.setAppOverride(cfg, packageName, limitMinutes, now, dev)
+    }
+
+    fun setAppDowntimeExempt(packageName: String, exempt: Boolean) = mutateConfig { cfg, now, dev ->
+        ConfigMutations.setAppDowntimeExempt(cfg, packageName, exempt, now, dev)
+    }
+
+    fun updateAppSettings(
+        packageName: String,
+        mode: AppAssignmentMode,
+        overrideMinutes: Int?,
+        exemptFromDowntime: Boolean
+    ) {
+        if (mode is AppAssignmentMode.Default || mode is AppAssignmentMode.Exempt) {
+            store.dismissSeedSuggestion(packageName)
+        }
+        mutateConfig { cfg, now, dev ->
+            val withAssign = ConfigMutations.setAppAssignment(cfg, packageName, mode, now, dev)
+            val withOverride = ConfigMutations.setAppOverride(withAssign, packageName, overrideMinutes, now, dev)
+            ConfigMutations.setAppDowntimeExempt(withOverride, packageName, exemptFromDowntime, now, dev)
+        }
     }
 
     fun grantExtraTime(categoryId: String?, minutes: Int) = mutateConfig { cfg, now, dev ->
@@ -117,12 +174,32 @@ class AppRepository private constructor(context: Context) {
         ConfigMutations.updateGlobalLimit(cfg, limitMinutes, now, dev)
     }
 
+    fun updateGlobalExemptions(categoryIds: Set<String>, packages: Set<String>) = mutateConfig { cfg, now, dev ->
+        ConfigMutations.updateGlobalExemptions(cfg, categoryIds, packages, now, dev)
+    }
+
     fun updateDeviceDefaultLimit(limitMinutes: Int?, perDayLimits: Map<Int, Int?>) = mutateConfig { cfg, now, dev ->
         ConfigMutations.updateDeviceDefaultLimit(cfg, limitMinutes, perDayLimits, now, dev)
     }
 
+    fun updateDeviceDefaultExemptions(categoryIds: Set<String>, packages: Set<String>) = mutateConfig { cfg, now, dev ->
+        ConfigMutations.updateDeviceDefaultExemptions(cfg, categoryIds, packages, now, dev)
+    }
+
     fun setDeviceLimitOverride(targetDeviceId: String, mode: DeviceLimitMode) = mutateConfig { cfg, now, dev ->
         ConfigMutations.setDeviceLimitOverride(cfg, targetDeviceId, mode, now, dev)
+    }
+
+    fun setDeviceExemptionsOverride(targetDeviceId: String, exemptions: LimitExemptions?) = mutateConfig { cfg, now, dev ->
+        ConfigMutations.setDeviceExemptionsOverride(cfg, targetDeviceId, exemptions, now, dev)
+    }
+
+    fun setDeviceOverride(
+        targetDeviceId: String,
+        mode: DeviceLimitMode,
+        exemptions: LimitExemptions?
+    ) = mutateConfig { cfg, now, dev ->
+        ConfigMutations.setDeviceOverride(cfg, targetDeviceId, mode, exemptions, now, dev)
     }
 
     fun updateDowntime(downtime: DowntimeRule) = mutateConfig { cfg, now, dev ->
@@ -131,7 +208,12 @@ class AppRepository private constructor(context: Context) {
 
     fun updateProfile(childName: String, avatarColorHex: String, warningThresholdMinutes: Int) =
         mutateConfig { cfg, now, dev ->
-            ConfigMutations.updateProfile(cfg, childName, avatarColorHex, warningThresholdMinutes, now, dev)
+            val fallback = if (store.state.value.usageMode == UsageMode.SELF) {
+                appContext.getString(R.string.common_profile_default_self)
+            } else {
+                appContext.getString(R.string.common_profile_default_minor)
+            }
+            ConfigMutations.updateProfile(cfg, childName, avatarColorHex, warningThresholdMinutes, now, dev, fallback)
         }
 
     suspend fun resetTodayUsage(): String? = withContext(Dispatchers.IO) {
@@ -148,7 +230,7 @@ class AppRepository private constructor(context: Context) {
                     store.saveRemoteTotals(r.data)
                     null
                 }
-                is ApiResult.Err -> "Azzerato localmente; server non raggiungibile (${r.message})"
+                is ApiResult.Err -> appContext.getString(R.string.repo_err_reset_offline, r.message)
             }
         } else {
             null
@@ -161,32 +243,85 @@ class AppRepository private constructor(context: Context) {
     suspend fun checkServerHealth(rawServerUrl: String): ApiResult<ServerHealthInfo> =
         withContext(Dispatchers.IO) {
             val normalized = UrlPolicy.normalizeServerUrl(rawServerUrl)
-            val err = UrlPolicy.validateServerUrl(normalized)
+            val err = UiStrings.urlValidationError(appContext, normalized)
             if (err != null) {
                 return@withContext ApiResult.Err(0, err)
             }
             syncClient.health(normalized)
         }
 
+    fun setDeviceRole(role: DeviceRole, applyServiceState: Boolean = true) {
+        store.setDeviceRole(role)
+        if (applyServiceState) {
+            if (DeviceRolePolicy.shouldRunMonitoringService(role, store.state.value.isFirstRunCompleted)) {
+                MonitorForegroundService.startSafely(appContext)
+            } else {
+                MonitorForegroundService.stopSafely(appContext)
+                MonitorController.dismissOverlayIfInitialized()
+            }
+        }
+        TempoWidgetProvider.refreshAll(appContext)
+        if (store.state.value.isPaired) {
+            ioScope.launch { syncNow() }
+        }
+    }
+
+    fun setUsageModeAndRole(mode: UsageMode, role: DeviceRole, applyServiceState: Boolean = true) {
+        store.setUsageMode(mode)
+        setDeviceRole(role, applyServiceState = applyServiceState)
+    }
+
     fun getSavedFamilyCode(): String = store.getFamilyCode()
 
-    suspend fun createFamily(serverUrl: String, deviceName: String): ApiResult<PairingResponse> = withContext(Dispatchers.IO) {
+    suspend fun createFamily(
+        serverUrl: String,
+        deviceName: String,
+        groupLabel: String = "",
+        useFreshConfig: Boolean = false
+    ): ApiResult<PairingResponse> = withContext(Dispatchers.IO) {
         val normalized = UrlPolicy.normalizeServerUrl(serverUrl)
-        val validationError = UrlPolicy.validateServerUrl(normalized)
+        val validationError = UiStrings.urlValidationError(appContext, normalized)
         if (validationError != null) {
             return@withContext ApiResult.Err(0, validationError)
         }
         val snap = store.state.value
         val cleanName = deviceName.trim().ifEmpty { snap.deviceName }
         store.setDeviceName(cleanName)
-        val perms = PermissionHelper.snapshot(appContext)
+        val perms = if (DeviceRolePolicy.showsPermissionsUi(snap.deviceRole)) {
+            PermissionHelper.snapshot(appContext)
+        } else {
+            PermissionSnapshot()
+        }
+        val installedForSeed = if (snap.deviceRole == DeviceRole.PARENT) emptySet() else store.queryLaunchablePackageNames()
+        val initialConfig = when {
+            useFreshConfig -> SeedDefaults.defaultConfig(
+                nowMs = System.currentTimeMillis(),
+                deviceId = snap.deviceId,
+                useEnglishNames = UiStrings.isEnglish(appContext),
+                installedPackages = installedForSeed
+            ).let { cfg ->
+                if (groupLabel.isNotBlank()) cfg.copy(childName = groupLabel.trim().take(48)) else cfg
+            }
+            snap.deviceRole == DeviceRole.PARENT && !snap.isFirstRunCompleted -> SeedDefaults.defaultConfig(
+                nowMs = System.currentTimeMillis(),
+                deviceId = snap.deviceId,
+                useEnglishNames = UiStrings.isEnglish(appContext),
+                installedPackages = emptySet()
+            ).copy(
+                childName = snap.config.childName,
+                avatarColorHex = snap.config.avatarColorHex,
+                warningThresholdMinutes = snap.config.warningThresholdMinutes
+            )
+            else -> snap.config
+        }
         val res = syncClient.createFamily(
             baseUrl = normalized,
             deviceId = snap.deviceId,
             deviceName = cleanName,
-            config = snap.config,
+            config = initialConfig,
             permissions = perms,
-            appVersion = APP_VERSION
+            appVersion = APP_VERSION,
+            role = snap.deviceRole
         )
         if (res is ApiResult.Ok) {
             val formattedCode = AuthValidation.formatFamilyCode(res.data.familyCode) ?: res.data.familyCode
@@ -195,7 +330,9 @@ class AppRepository private constructor(context: Context) {
                 familyId = res.data.familyId,
                 deviceId = res.data.deviceId,
                 deviceToken = res.data.deviceToken,
-                familyCode = formattedCode
+                familyCode = formattedCode,
+                groupLabel = groupLabel.ifBlank { res.data.config.childName },
+                addAsNewGroup = useFreshConfig
             )
             store.saveConfig(res.data.config)
             store.setLastConfigPushedAtMs(res.data.config.updatedAtMs)
@@ -205,26 +342,37 @@ class AppRepository private constructor(context: Context) {
         res
     }
 
-    suspend fun joinFamily(serverUrl: String, rawFamilyCode: String, deviceName: String): ApiResult<PairingResponse> =
+    suspend fun joinFamily(
+        serverUrl: String,
+        rawFamilyCode: String,
+        deviceName: String,
+        groupLabel: String = "",
+        addAsNewGroup: Boolean = false
+    ): ApiResult<PairingResponse> =
         withContext(Dispatchers.IO) {
             val normalized = UrlPolicy.normalizeServerUrl(serverUrl)
-            val validationError = UrlPolicy.validateServerUrl(normalized)
+            val validationError = UiStrings.urlValidationError(appContext, normalized)
             if (validationError != null) {
                 return@withContext ApiResult.Err(0, validationError)
             }
             val formatted = AuthValidation.formatFamilyCode(rawFamilyCode)
-                ?: return@withContext ApiResult.Err(400, "Formato codice famiglia non valido (es. TF-XXXX-XXXX-XXXX).")
+                ?: return@withContext ApiResult.Err(400, appContext.getString(R.string.repo_err_invalid_group_code))
             val snap = store.state.value
             val cleanName = deviceName.trim().ifEmpty { snap.deviceName }
             store.setDeviceName(cleanName)
-            val perms = PermissionHelper.snapshot(appContext)
+            val perms = if (DeviceRolePolicy.showsPermissionsUi(snap.deviceRole)) {
+                PermissionHelper.snapshot(appContext)
+            } else {
+                PermissionSnapshot()
+            }
             val res = syncClient.joinFamily(
                 baseUrl = normalized,
                 familyCode = formatted,
                 deviceId = snap.deviceId,
                 deviceName = cleanName,
                 permissions = perms,
-                appVersion = APP_VERSION
+                appVersion = APP_VERSION,
+                role = snap.deviceRole
             )
             if (res is ApiResult.Ok) {
                 store.savePairing(
@@ -232,7 +380,9 @@ class AppRepository private constructor(context: Context) {
                     familyId = res.data.familyId,
                     deviceId = res.data.deviceId,
                     deviceToken = res.data.deviceToken,
-                    familyCode = formatted
+                    familyCode = formatted,
+                    groupLabel = groupLabel.ifBlank { res.data.config.childName },
+                    addAsNewGroup = addAsNewGroup
                 )
                 store.saveConfig(res.data.config)
                 store.setLastConfigPushedAtMs(res.data.config.updatedAtMs)
@@ -242,15 +392,42 @@ class AppRepository private constructor(context: Context) {
             res
         }
 
+    suspend fun switchGroup(groupId: String): Boolean {
+        val ok = store.switchActiveGroup(groupId)
+        if (ok) {
+            TempoWidgetProvider.refreshAll(appContext)
+            if (store.state.value.isPaired) {
+                ioScope.launch { syncNow() }
+            }
+        }
+        return ok
+    }
+
+    fun renameGroup(groupId: String, newLabel: String) {
+        store.renameManagedGroup(groupId, newLabel)
+    }
+
+    suspend fun removeGroup(groupId: String) = withContext(Dispatchers.IO) {
+        val group = store.getManagedGroup(groupId)
+        val token = store.getGroupToken(groupId)
+        if (group != null && token.isNotBlank() && group.serverUrl.isNotBlank()) {
+            runCatching {
+                syncClient.removeDevice(group.serverUrl, token, group.deviceId)
+            }
+        }
+        store.removeManagedGroup(groupId)
+        TempoWidgetProvider.refreshAll(appContext)
+    }
+
     suspend fun regenerateFamilyCode(): ApiResult<String> = withContext(Dispatchers.IO) {
         val snap = store.state.value
         val token = store.getDeviceToken()
         val url = effectiveServerUrl()
         if (!snap.isPaired || token.isBlank()) {
-            return@withContext ApiResult.Err(0, "Collega prima questo dispositivo a una famiglia.")
+            return@withContext ApiResult.Err(0, appContext.getString(R.string.repo_err_pair_first))
         }
         if (url.isBlank()) {
-            return@withContext ApiResult.Err(0, "Server non configurato.")
+            return@withContext ApiResult.Err(0, appContext.getString(R.string.repo_err_server_not_configured))
         }
         when (val r = syncClient.regenerateFamilyCode(url, token)) {
             is ApiResult.Ok -> {
@@ -258,25 +435,25 @@ class AppRepository private constructor(context: Context) {
                 store.saveFamilyCode(formatted)
                 ApiResult.Ok(formatted)
             }
-            is ApiResult.Err -> r
+            is ApiResult.Err -> if (r.code == -2) ApiResult.Err(-2, appContext.getString(R.string.repo_err_missing_code)) else r
         }
     }
 
     suspend fun verifyFamilyCodeAndSetNewPin(rawFamilyCode: String, newPin: String): ApiResult<Unit> =
         withContext(Dispatchers.IO) {
             if (!PinCrypto.isValidPinFormat(newPin)) {
-                return@withContext ApiResult.Err(400, "Il nuovo PIN deve avere tra 4 e 6 cifre.")
+                return@withContext ApiResult.Err(400, appContext.getString(R.string.repo_err_pin_format))
             }
             val formatted = AuthValidation.formatFamilyCode(rawFamilyCode)
-                ?: return@withContext ApiResult.Err(400, "Formato codice famiglia non valido (es. TF-XXXX-XXXX-XXXX).")
+                ?: return@withContext ApiResult.Err(400, appContext.getString(R.string.repo_err_invalid_group_code))
             val snap = store.state.value
             val token = store.getDeviceToken()
             val url = effectiveServerUrl()
             if (!snap.isPaired || token.isBlank()) {
-                return@withContext ApiResult.Err(0, "Recupero PIN disponibile solo con una famiglia collegata.")
+                return@withContext ApiResult.Err(0, appContext.getString(R.string.repo_err_pin_recovery_requires_group))
             }
             if (url.isBlank()) {
-                return@withContext ApiResult.Err(0, "Server non configurato.")
+                return@withContext ApiResult.Err(0, appContext.getString(R.string.repo_err_server_not_configured))
             }
             when (val r = syncClient.verifyFamilyCode(url, token, formatted)) {
                 is ApiResult.Ok -> {
@@ -284,7 +461,7 @@ class AppRepository private constructor(context: Context) {
                         store.setPin(newPin)
                         ApiResult.Ok(Unit)
                     } else {
-                        ApiResult.Err(401, "Codice famiglia non valido.")
+                        ApiResult.Err(401, appContext.getString(R.string.auth_err_401))
                     }
                 }
                 is ApiResult.Err -> r
@@ -337,7 +514,7 @@ class AppRepository private constructor(context: Context) {
         withContext(Dispatchers.IO) {
             val snap = store.state.value
             val cleaned = newName.trim()
-            if (cleaned.isEmpty()) return@withContext ApiResult.Err(0, "Nome non valido.")
+            if (cleaned.isEmpty()) return@withContext ApiResult.Err(0, appContext.getString(R.string.repo_err_invalid_name))
             if (deviceId == snap.deviceId) {
                 store.setDeviceName(cleaned)
             }
@@ -356,7 +533,7 @@ class AppRepository private constructor(context: Context) {
         val snap = store.state.value
         val token = store.getDeviceToken()
         if (!snap.isPaired || token.isBlank()) {
-            return@withContext ApiResult.Err(0, "Non connesso al server.")
+            return@withContext ApiResult.Err(0, appContext.getString(R.string.repo_err_not_connected))
         }
         when (val r = syncClient.removeDevice(snap.serverUrl, token, deviceId)) {
             is ApiResult.Ok -> {
@@ -374,38 +551,51 @@ class AppRepository private constructor(context: Context) {
     @Synchronized
     fun syncNowBlocking(): Boolean {
         val snap = store.state.value
+        val targetGroupId = snap.activeGroupId
+        val targetFamilyId = snap.familyId
         val token = store.getDeviceToken()
         if (!snap.isPaired || token.isBlank() || snap.serverUrl.isBlank()) {
             store.setSyncStatus(syncing = false, error = null)
             return false
         }
+        fun stillSameGroup(): Boolean {
+            val cur = store.state.value
+            return cur.activeGroupId == targetGroupId && cur.familyId == targetFamilyId
+        }
         store.setSyncStatus(syncing = true, error = null)
         var lastError: String? = null
 
-        // 1. Push unsynced deltas (idempotent by UUID)
-        val unsynced = snap.deltas.filter { !it.synced }
-        if (unsynced.isNotEmpty()) {
-            val batch = unsynced.take(250)
-            when (val r = syncClient.pushDeltas(snap.serverUrl, token, batch)) {
-                is ApiResult.Ok -> {
-                    store.markDeltasSynced(batch.map { it.eventId }.toSet())
-                    store.saveRemoteTotals(r.data.totals)
-                }
-                is ApiResult.Err -> {
-                    if (r.code == 401) {
-                        store.setSyncStatus(syncing = false, error = "Dispositivo scollegato o token non valido.")
-                        return false
+        // 1. Push unsynced deltas (solo in modalità dispositivo controllato)
+        if (DeviceRolePolicy.shouldPushUsageDeltas(snap.deviceRole)) {
+            val unsynced = snap.deltas.filter { !it.synced }
+            if (unsynced.isNotEmpty()) {
+                val batch = unsynced.take(250)
+                when (val r = syncClient.pushDeltas(snap.serverUrl, token, batch)) {
+                    is ApiResult.Ok -> {
+                        if (!stillSameGroup()) return false
+                        store.markDeltasSynced(batch.map { it.eventId }.toSet())
+                        store.saveRemoteTotals(r.data.totals)
                     }
-                    lastError = r.message
+                    is ApiResult.Err -> {
+                        if (!stillSameGroup()) return false
+                        if (r.code == 401) {
+                            store.setSyncStatus(syncing = false, error = appContext.getString(R.string.repo_err_token_invalid))
+                            return false
+                        }
+                        lastError = r.message
+                    }
                 }
             }
         }
+
+        if (!stillSameGroup()) return false
 
         // 2. Sync config (LWW)
         val currentCfg = store.state.value.config
         if (currentCfg.updatedAtMs > store.getLastConfigPushedAtMs()) {
             when (val r = syncClient.pushConfig(snap.serverUrl, token, currentCfg)) {
                 is ApiResult.Ok -> {
+                    if (!stillSameGroup()) return false
                     store.saveConfig(r.data.config)
                     store.setLastConfigPushedAtMs(r.data.config.updatedAtMs)
                 }
@@ -416,6 +606,7 @@ class AppRepository private constructor(context: Context) {
         } else {
             when (val r = syncClient.fetchConfig(snap.serverUrl, token)) {
                 is ApiResult.Ok -> {
+                    if (!stillSameGroup()) return false
                     val winner = LimitEngine.resolveConfigConflict(currentCfg, r.data)
                     if (winner != currentCfg) {
                         store.saveConfig(winner)
@@ -423,14 +614,17 @@ class AppRepository private constructor(context: Context) {
                     store.setLastConfigPushedAtMs(winner.updatedAtMs)
                 }
                 is ApiResult.Err -> {
-                    lastError = lastError ?: r.message
+                    lastError = lastError ?: if (r.code == -2) appContext.getString(R.string.repo_err_missing_config) else r.message
                 }
             }
         }
 
+        if (!stillSameGroup()) return false
+
         // 3. Fetch today's shared totals + 7-day history
         when (val r = syncClient.fetchToday(snap.serverUrl, token)) {
             is ApiResult.Ok -> {
+                if (!stillSameGroup()) return false
                 store.saveRemoteTotals(r.data.totals)
                 if (r.data.history7Days.isNotEmpty()) {
                     store.saveHistory(r.data.history7Days)
@@ -441,10 +635,18 @@ class AppRepository private constructor(context: Context) {
             }
         }
 
-        // 4. Heartbeat with live permission status
-        val perms = PermissionHelper.snapshot(appContext)
-        when (val r = syncClient.sendHeartbeat(snap.serverUrl, token, store.state.value.deviceName, perms, APP_VERSION)) {
+        if (!stillSameGroup()) return false
+
+        // 4. Heartbeat with role and live permission status (solo per dispositivo controllato)
+        val currentRole = store.state.value.deviceRole
+        val perms = if (DeviceRolePolicy.showsPermissionsUi(currentRole)) {
+            PermissionHelper.snapshot(appContext)
+        } else {
+            PermissionSnapshot()
+        }
+        when (val r = syncClient.sendHeartbeat(snap.serverUrl, token, store.state.value.deviceName, perms, APP_VERSION, currentRole)) {
             is ApiResult.Ok -> {
+                if (!stillSameGroup()) return false
                 store.setDevices(r.data)
             }
             is ApiResult.Err -> {
@@ -452,12 +654,15 @@ class AppRepository private constructor(context: Context) {
             }
         }
 
+        if (!stillSameGroup()) return false
+
         return if (lastError == null) {
             // Aggiorna report statistiche esteso (30g) ogni ~2 min
             val nowMs = System.currentTimeMillis()
             if (nowMs - lastStatsFetchMs >= 120_000L) {
                 when (val sr = syncClient.fetchStats(snap.serverUrl, token, 30)) {
                     is ApiResult.Ok -> {
+                        if (!stillSameGroup()) return false
                         lastStatsFetchMs = nowMs
                         store.saveCachedStats(sr.data)
                     }
@@ -502,8 +707,7 @@ class AppRepository private constructor(context: Context) {
         val info = pm.getApplicationInfo(packageName, 0)
         pm.getApplicationLabel(info).toString()
     }.getOrElse {
-        KNOWN_APP_LABELS[packageName]
-            ?: packageName.substringAfterLast('.').replaceFirstChar { c -> c.uppercaseChar() }
+        UiStrings.knownAppFallbackLabel(appContext, packageName)
     }
 
     fun getAppIconBitmap(packageName: String, sizePx: Int = 96): Bitmap? {
@@ -525,15 +729,7 @@ class AppRepository private constructor(context: Context) {
     }
 
     companion object {
-        const val APP_VERSION = "1.13"
-
-        private val KNOWN_APP_LABELS = mapOf(
-            "com.epicgames.fortnite" to "Fortnite",
-            "com.mojang.minecraftpe" to "Minecraft",
-            "com.roblox.client" to "Roblox",
-            "com.netflix.mediaclient" to "Netflix",
-            "com.amazon.avod.thirdpartyclient" to "Prime Video"
-        )
+        const val APP_VERSION = "1.20"
 
         @Volatile
         private var instance: AppRepository? = null

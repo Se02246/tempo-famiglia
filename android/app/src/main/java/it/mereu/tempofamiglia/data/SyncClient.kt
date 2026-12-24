@@ -1,6 +1,7 @@
 package it.mereu.tempofamiglia.data
 
 import it.mereu.tempofamiglia.domain.DeviceInfo
+import it.mereu.tempofamiglia.domain.DeviceRole
 import it.mereu.tempofamiglia.domain.FamilyConfig
 import it.mereu.tempofamiglia.domain.HistoryDay
 import it.mereu.tempofamiglia.domain.PermissionSnapshot
@@ -130,11 +131,11 @@ class SyncClient {
             is ApiResult.Ok -> {
                 val ok = r.data.optBoolean("ok", false)
                 if (!ok) {
-                    ApiResult.Err(200, "Il server ha risposto, ma non è un server Tempo Famiglia valido.")
+                    ApiResult.Err(-3, "not_tempo")
                 } else {
                     val app = r.data.optString("app", "").trim()
                     if (app.isNotBlank() && !app.equals("tempo-famiglia", ignoreCase = true)) {
-                        ApiResult.Err(200, "Questo indirizzo risponde ma appartiene a un altro servizio ($app), non a Tempo Famiglia.")
+                        ApiResult.Err(-4, app)
                     } else {
                         ApiResult.Ok(
                             ServerHealthInfo(
@@ -157,12 +158,14 @@ class SyncClient {
         deviceName: String,
         config: FamilyConfig,
         permissions: PermissionSnapshot,
-        appVersion: String
+        appVersion: String,
+        role: DeviceRole = DeviceRole.CHILD
     ): ApiResult<PairingResponse> {
         val body = JSONObject().apply {
             put("deviceId", deviceId)
             put("deviceName", deviceName)
             put("platform", "android")
+            put("role", role.storageKey)
             put("appVersion", appVersion)
             put("config", JsonCodec.configToJson(config))
             put("permissions", JsonCodec.permissionsToJson(permissions))
@@ -179,13 +182,15 @@ class SyncClient {
         deviceId: String,
         deviceName: String,
         permissions: PermissionSnapshot,
-        appVersion: String
+        appVersion: String,
+        role: DeviceRole = DeviceRole.CHILD
     ): ApiResult<PairingResponse> {
         val body = JSONObject().apply {
             put("familyCode", familyCode)
             put("deviceId", deviceId)
             put("deviceName", deviceName)
             put("platform", "android")
+            put("role", role.storageKey)
             put("appVersion", appVersion)
             put("permissions", JsonCodec.permissionsToJson(permissions))
         }
@@ -199,7 +204,7 @@ class SyncClient {
         when (val r = request(baseUrl, "POST", "/api/families/regenerate-code", token = token, body = JSONObject())) {
             is ApiResult.Ok -> {
                 val code = r.data.optString("familyCode", "")
-                if (code.isBlank()) ApiResult.Err(-2, "Codice famiglia non ricevuto.")
+                if (code.isBlank()) ApiResult.Err(-2, "missing_code")
                 else ApiResult.Ok(code)
             }
             is ApiResult.Err -> r
@@ -222,7 +227,7 @@ class SyncClient {
     fun fetchConfig(baseUrl: String, token: String): ApiResult<FamilyConfig> =
         when (val r = request(baseUrl, "GET", "/api/config", token = token)) {
             is ApiResult.Ok -> {
-                val cfgObj = r.data.optJSONObject("config") ?: return ApiResult.Err(-2, "Configurazione mancante.")
+                val cfgObj = r.data.optJSONObject("config") ?: return ApiResult.Err(-2, "missing_config")
                 ApiResult.Ok(JsonCodec.configFromJson(cfgObj))
             }
             is ApiResult.Err -> r
@@ -323,10 +328,12 @@ class SyncClient {
         token: String,
         deviceName: String,
         permissions: PermissionSnapshot,
-        appVersion: String
+        appVersion: String,
+        role: DeviceRole = DeviceRole.CHILD
     ): ApiResult<List<DeviceInfo>> {
         val body = JSONObject().apply {
             put("deviceName", deviceName)
+            put("role", role.storageKey)
             put("appVersion", appVersion)
             put("permissions", JsonCodec.permissionsToJson(permissions))
         }

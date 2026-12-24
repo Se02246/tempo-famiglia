@@ -10,6 +10,19 @@ enum class TransitionDirection {
 }
 
 /**
+ * Sezioni dettaglio dedicate della schermata Controlli.
+ */
+enum class ControlsSection {
+    GLOBAL_LIMIT,
+    DEVICE_LIMIT,
+    CATEGORIES,
+    DOWNTIME,
+    EXTRA_TIME,
+    PROFILE_PIN,
+    GROUPS_SERVER
+}
+
+/**
  * Stato puro di navigazione principale (tab + stack di dettaglio statistiche).
  * Indipendente da Compose così da poter essere testato sulla JVM.
  */

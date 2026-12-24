@@ -20,12 +20,13 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import it.mereu.tempofamiglia.R
 import it.mereu.tempofamiglia.domain.BlockDecision
 import it.mereu.tempofamiglia.domain.BlockReason
 import it.mereu.tempofamiglia.domain.ExtraTimeTarget
 import it.mereu.tempofamiglia.domain.LimitEngine
-import it.mereu.tempofamiglia.domain.PinLockoutPolicy
 import it.mereu.tempofamiglia.domain.PinVerifyResult
+import it.mereu.tempofamiglia.ui.UiStrings
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -36,6 +37,8 @@ class BlockOverlayManager(
     private val context: Context,
     private val verifyPin: (String) -> PinVerifyResult,
     private val getLockoutRemainingSeconds: () -> Int,
+    private val hasPin: () -> Boolean,
+    private val isSelfMode: () -> Boolean,
     private val currentDeviceId: () -> String,
     private val onGrantExtra: (target: ExtraTimeTarget, minutes: Int) -> Unit,
     private val onGoHome: () -> Unit
@@ -183,14 +186,7 @@ class BlockOverlayManager(
         }
 
         val badge = TextView(context).apply {
-            text = when (decision.reason) {
-                BlockReason.DOWNTIME -> "RIPOSO"
-                BlockReason.GLOBAL_LIMIT -> "LIMITE TOTALE"
-                BlockReason.DEVICE_LIMIT -> "LIMITE DISPOSITIVO"
-                BlockReason.CATEGORY_LIMIT -> (decision.categoryName ?: "CATEGORIA").uppercase()
-                BlockReason.APP_LIMIT -> "LIMITE APP"
-                BlockReason.NONE -> "PAUSA"
-            }
+            text = UiStrings.blockBadge(context, decision)
             setTextColor(onPrimaryContainer)
             textSize = 12f
             typeface = mediumTypeface
@@ -200,7 +196,7 @@ class BlockOverlayManager(
         card.addView(badge)
 
         val title = TextView(context).apply {
-            text = decision.title.ifBlank { "Tempo scaduto" }
+            text = UiStrings.blockTitle(context, decision)
             setTextColor(textPrimary)
             textSize = 24f
             gravity = Gravity.CENTER
@@ -210,7 +206,7 @@ class BlockOverlayManager(
         card.addView(title)
 
         val message = TextView(context).apply {
-            text = decision.message
+            text = UiStrings.blockMessage(context, decision)
             setTextColor(textSecondary)
             textSize = 15f
             gravity = Gravity.CENTER
@@ -220,7 +216,11 @@ class BlockOverlayManager(
 
         if (decision.limitSeconds != null) {
             val statsBox = TextView(context).apply {
-                text = "Usato oggi: ${LimitEngine.formatDuration(decision.usedSeconds)} / ${LimitEngine.formatDuration(decision.limitSeconds)}"
+                text = context.getString(
+                    R.string.block_used_today,
+                    LimitEngine.formatDuration(decision.usedSeconds),
+                    LimitEngine.formatDuration(decision.limitSeconds)
+                )
                 setTextColor(textPrimary)
                 textSize = 14f
                 gravity = Gravity.CENTER
@@ -236,7 +236,7 @@ class BlockOverlayManager(
         }
 
         val homeBtn = Button(context).apply {
-            text = "Torna alla Home"
+            text = context.getString(R.string.block_go_home)
             isAllCaps = false
             setTextColor(onPrimary)
             textSize = 15f
@@ -255,8 +255,10 @@ class BlockOverlayManager(
         }
         card.addView(homeBtn)
 
-        // Sezione genitore con PIN per tempo extra immediato
+        // Sezione tempo extra immediato (con PIN se configurato, oppure conferma leggera in modalità Per me)
         if (decision.reason != BlockReason.DOWNTIME) {
+            val pinRequired = hasPin()
+            val selfMode = isSelfMode()
             val extraSection = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
@@ -269,7 +271,11 @@ class BlockOverlayManager(
             }
 
             val pinLabel = TextView(context).apply {
-                text = "Inserisci il PIN genitore per aggiungere tempo extra:"
+                text = when {
+                    !pinRequired -> context.getString(R.string.block_extra_no_pin)
+                    selfMode -> context.getString(R.string.block_extra_pin_self)
+                    else -> context.getString(R.string.block_extra_pin_minor)
+                }
                 setTextColor(textPrimary)
                 textSize = 13f
                 typeface = mediumTypeface
@@ -277,7 +283,7 @@ class BlockOverlayManager(
             extraSection.addView(pinLabel)
 
             val pinInput = EditText(context).apply {
-                hint = "PIN (4–6 cifre)"
+                hint = context.getString(R.string.pin_input_label)
                 inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
                 transformationMethod = PasswordTransformationMethod.getInstance()
                 background = roundedBg(inputSurface, 12, outlineVariant, 1)
@@ -290,7 +296,9 @@ class BlockOverlayManager(
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(12) }
             }
-            extraSection.addView(pinInput)
+            if (pinRequired) {
+                extraSection.addView(pinInput)
+            }
 
             val errorText = TextView(context).apply {
                 setTextColor(errorColor)
@@ -301,7 +309,7 @@ class BlockOverlayManager(
             extraSection.addView(errorText)
 
             val customMinutesInput = EditText(context).apply {
-                hint = "Minuti personalizzati (es. 20)"
+                hint = context.getString(R.string.block_extra_custom_hint)
                 inputType = InputType.TYPE_CLASS_NUMBER
                 background = roundedBg(inputSurface, 12, outlineVariant, 1)
                 setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -321,26 +329,28 @@ class BlockOverlayManager(
             }
 
             fun tryGrant(minutes: Int) {
-                val activeLock = getLockoutRemainingSeconds()
-                if (activeLock > 0) {
-                    errorText.text = PinLockoutPolicy.formatLockoutMessage(activeLock)
-                    errorText.visibility = View.VISIBLE
-                    return
-                }
-                val pin = pinInput.text?.toString()?.trim() ?: ""
-                val result = verifyPin(pin)
-                if (!result.success) {
-                    errorText.text = if (result.lockedRemainingSeconds > 0) {
-                        PinLockoutPolicy.formatLockoutMessage(result.lockedRemainingSeconds)
-                    } else {
-                        "PIN non corretto."
+                if (pinRequired) {
+                    val activeLock = getLockoutRemainingSeconds()
+                    if (activeLock > 0) {
+                        errorText.text = UiStrings.pinLockoutMessage(context, activeLock)
+                        errorText.visibility = View.VISIBLE
+                        return
                     }
-                    errorText.visibility = View.VISIBLE
-                    pinInput.setText("")
-                    return
+                    val pin = pinInput.text?.toString()?.trim() ?: ""
+                    val result = verifyPin(pin)
+                    if (!result.success) {
+                        errorText.text = if (result.lockedRemainingSeconds > 0) {
+                            UiStrings.pinLockoutMessage(context, result.lockedRemainingSeconds)
+                        } else {
+                            context.getString(R.string.pin_wrong_short)
+                        }
+                        errorText.visibility = View.VISIBLE
+                        pinInput.setText("")
+                        return
+                    }
                 }
                 if (minutes <= 0) {
-                    errorText.text = "Inserisci almeno 1 minuto."
+                    errorText.text = context.getString(R.string.block_extra_min_one)
                     errorText.visibility = View.VISIBLE
                     return
                 }
@@ -361,7 +371,7 @@ class BlockOverlayManager(
 
             listOf(15, 30).forEachIndexed { idx, mins ->
                 val b = Button(context).apply {
-                    text = "+$mins min"
+                    text = context.getString(R.string.common_plus_minutes, mins)
                     isAllCaps = false
                     setTextColor(onPrimaryContainer)
                     typeface = mediumTypeface
@@ -377,7 +387,7 @@ class BlockOverlayManager(
             extraSection.addView(customMinutesInput)
 
             val customBtn = Button(context).apply {
-                text = "Concedi minuti personalizzati"
+                text = context.getString(R.string.block_extra_grant_custom)
                 isAllCaps = false
                 setTextColor(onPrimary)
                 typeface = mediumTypeface
@@ -394,7 +404,11 @@ class BlockOverlayManager(
             extraSection.addView(customBtn)
 
             val toggleExtraBtn = Button(context).apply {
-                text = "Tempo extra (PIN genitore)"
+                text = when {
+                    !pinRequired -> context.getString(R.string.block_extra_toggle_no_pin)
+                    selfMode -> context.getString(R.string.block_extra_toggle_self_pin)
+                    else -> context.getString(R.string.block_extra_toggle_minor)
+                }
                 isAllCaps = false
                 setTextColor(onPrimaryContainer)
                 textSize = 14f

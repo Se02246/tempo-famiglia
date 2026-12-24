@@ -76,15 +76,17 @@ object PinLockoutPolicy {
         )
     }
 
-    fun formatLockoutMessage(remainingSeconds: Int): String {
+    fun formatLockoutDuration(remainingSeconds: Int): String {
         val safe = remainingSeconds.coerceAtLeast(1)
         val m = safe / 60
         val s = safe % 60
-        val formatted = when {
+        return when {
             m > 0 && s > 0 -> "${m}m ${s}s"
             m > 0 -> "${m}m"
             else -> "${s}s"
         }
-        return "Troppi tentativi, riprova tra $formatted."
     }
+
+    fun formatLockoutMessage(remainingSeconds: Int): String =
+        "Troppi tentativi, riprova tra ${formatLockoutDuration(remainingSeconds)}."
 }

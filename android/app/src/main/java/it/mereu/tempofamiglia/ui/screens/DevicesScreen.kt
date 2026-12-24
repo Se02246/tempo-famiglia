@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,7 +20,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Phone
@@ -54,20 +57,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import it.mereu.tempofamiglia.R
 import it.mereu.tempofamiglia.data.ApiResult
 import it.mereu.tempofamiglia.data.AppRepository
 import it.mereu.tempofamiglia.data.ServerDefaults
 import it.mereu.tempofamiglia.data.StoreSnapshot
 import it.mereu.tempofamiglia.domain.AuthValidation
 import it.mereu.tempofamiglia.domain.DeviceInfo
+import it.mereu.tempofamiglia.domain.DeviceRole
+import it.mereu.tempofamiglia.domain.DeviceRolePolicy
 import it.mereu.tempofamiglia.domain.LimitEngine
+import it.mereu.tempofamiglia.domain.ManagedGroupSummary
 import it.mereu.tempofamiglia.domain.ServerGuideInfo
 import it.mereu.tempofamiglia.domain.UrlPolicy
+import it.mereu.tempofamiglia.domain.UsageMode
+import it.mereu.tempofamiglia.ui.UiStrings
+import it.mereu.tempofamiglia.ui.components.ChildAvatar
 import it.mereu.tempofamiglia.ui.components.ElevatedHeroCard
 import it.mereu.tempofamiglia.ui.components.OutlinedSectionCard
 import it.mereu.tempofamiglia.ui.components.PersonalServerBenefitsCard
@@ -86,14 +99,20 @@ fun DevicesScreen(
     repo: AppRepository,
     snapshot: StoreSnapshot,
     requirePin: (() -> Unit) -> Unit,
+    onOpenAddGroup: () -> Unit,
+    onRenameGroup: (ManagedGroupSummary) -> Unit,
+    onRemoveGroup: (ManagedGroupSummary) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val ext = TempoTheme.extended
 
+    val isParentMode = snapshot.deviceRole == DeviceRole.PARENT
+    val isSelfMode = snapshot.usageMode == UsageMode.SELF && !isParentMode
+
     var familyCodeInput by remember { mutableStateOf("") }
-    var revealedCode by remember { mutableStateOf<String?>(null) }
+    var revealedCode by remember(snapshot.activeGroupId) { mutableStateOf<String?>(null) }
     var newCodeDialogValue by remember { mutableStateOf<String?>(null) }
     var showRegenerateConfirm by remember { mutableStateOf(false) }
     var editingServer by remember { mutableStateOf(false) }
@@ -107,15 +126,15 @@ fun DevicesScreen(
     var renameTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var removeTarget by remember { mutableStateOf<DeviceInfo?>(null) }
 
-    val timeFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.ITALY) }
+    val timeFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
     val normalizedServerInput = UrlPolicy.normalizeServerUrl(serverUrlInput)
-    val serverInputError = if (serverUrlInput.isBlank()) null else UrlPolicy.validateServerUrl(normalizedServerInput)
+    val serverInputError = if (serverUrlInput.isBlank()) null else UiStrings.urlValidationError(context, normalizedServerInput)
     val isEditorServerVerified = verifiedServerUrl != null && verifiedServerUrl == normalizedServerInput
 
     fun copyToClipboard(text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        cm.setPrimaryClip(ClipData.newPlainText("Codice famiglia", text))
-        onShowMessage("Codice famiglia copiato negli appunti.")
+        cm.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.onb_clipboard_group_code), text))
+        onShowMessage(context.getString(R.string.devices_code_copied))
     }
 
     fun triggerSync() {
@@ -124,9 +143,9 @@ fun DevicesScreen(
             val ok = repo.syncNow()
             busy = false
             if (ok) {
-                onShowMessage("Sincronizzazione completata.")
+                onShowMessage(context.getString(R.string.devices_sync_done))
             } else {
-                onShowMessage(repo.state.value.syncStatus.lastError ?: "Server non raggiungibile.")
+                onShowMessage(repo.state.value.syncStatus.lastError ?: context.getString(R.string.auth_err_unreachable))
             }
         }
     }
@@ -135,7 +154,7 @@ fun DevicesScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text("Dispositivi", style = MaterialTheme.typography.titleLarge) },
+                title = { Text(stringResource(R.string.devices_title), style = MaterialTheme.typography.titleLarge) },
                 actions = {
                     if (snapshot.isPaired) {
                         IconButton(
@@ -144,7 +163,7 @@ fun DevicesScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Sincronizza ora"
+                                contentDescription = stringResource(R.string.devices_sync_now_cd)
                             )
                         }
                     }
@@ -163,12 +182,12 @@ fun DevicesScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Questo dispositivo
             ElevatedHeroCard {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    val roleLabel = UiStrings.usageRoleLabel(context, snapshot.usageMode, snapshot.deviceRole)
                     ListItem(
                         leadingContent = {
                             Icon(
@@ -182,13 +201,20 @@ fun DevicesScreen(
                         },
                         supportingContent = {
                             Text(
-                                "ID pseudonimo: ${snapshot.deviceId}",
+                                stringResource(R.string.devices_role_id, roleLabel, snapshot.deviceId),
                                 style = MaterialTheme.typography.bodySmall
                             )
                         },
                         trailingContent = {
+                            val badgeText = stringResource(
+                                when {
+                                    snapshot.isPaired -> R.string.status_connected
+                                    isParentMode -> R.string.status_unpaired
+                                    else -> R.string.status_local
+                                }
+                            )
                             StatusBadge(
-                                text = if (snapshot.isPaired) "Connesso" else "Locale",
+                                text = badgeText,
                                 textColor = if (snapshot.isPaired) ext.onSuccessContainer
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
                                 backgroundColor = if (snapshot.isPaired) ext.successContainer
@@ -203,9 +229,9 @@ fun DevicesScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         val lastSyncText = if (snapshot.syncStatus.lastSyncAtMs > 0L) {
-                            "Ultima sincronizzazione: ${timeFmt.format(Date(snapshot.syncStatus.lastSyncAtMs))}"
+                            stringResource(R.string.devices_last_sync, timeFmt.format(Date(snapshot.syncStatus.lastSyncAtMs)))
                         } else {
-                            "Mai sincronizzato con il server."
+                            stringResource(R.string.devices_never_synced)
                         }
                         Text(
                             lastSyncText,
@@ -214,14 +240,14 @@ fun DevicesScreen(
                         )
                         if (snapshot.isPaired && snapshot.serverUrl.isNotBlank()) {
                             Text(
-                                "Server: ${snapshot.serverUrl}",
+                                stringResource(R.string.devices_server_line, snapshot.serverUrl),
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         if (snapshot.syncStatus.lastError != null) {
                             Text(
-                                "Stato connessione: ${snapshot.syncStatus.lastError}",
+                                stringResource(R.string.devices_connection_error, snapshot.syncStatus.lastError),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ext.warning
                             )
@@ -229,7 +255,7 @@ fun DevicesScreen(
                         val unsyncedCount = snapshot.deltas.count { !it.synced }
                         if (unsyncedCount > 0) {
                             StatusBadge(
-                                text = "Coda offline: $unsyncedCount aggiornamenti",
+                                text = pluralStringResource(R.plurals.offline_queue_count, unsyncedCount, unsyncedCount),
                                 textColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 backgroundColor = MaterialTheme.colorScheme.primaryContainer
                             )
@@ -245,7 +271,7 @@ fun DevicesScreen(
                         ) {
                             Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Rinomina")
+                            Text(stringResource(R.string.common_rename))
                         }
                         Button(
                             onClick = { triggerSync() },
@@ -264,28 +290,131 @@ fun DevicesScreen(
                                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             }
                             Spacer(Modifier.width(6.dp))
-                            Text(if (busy) "Attendi…" else "Sincronizza")
+                            Text(stringResource(if (busy) R.string.common_wait else R.string.devices_sync_btn))
                         }
                     }
                 }
             }
 
-            // Server di sincronizzazione
-            SectionHeader(title = "Server di sincronizzazione")
+            // Gestione multi-gruppo (solo in modalità genitore/gestore)
+            if (DeviceRolePolicy.canManageMultipleGroups(snapshot.deviceRole)) {
+                SectionHeader(
+                    title = stringResource(R.string.groups_switch_title),
+                    trailing = {
+                        FilledTonalButton(
+                            onClick = onOpenAddGroup,
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.common_add))
+                        }
+                    }
+                )
+                SurfaceCard {
+                    if (snapshot.managedGroups.isEmpty()) {
+                        Text(
+                            stringResource(R.string.devices_create_desc),
+                            modifier = Modifier.padding(16.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        snapshot.managedGroups.forEachIndexed { idx, group ->
+                            val isActive = group.id == snapshot.activeGroupId
+                            val syncText = if (group.lastSyncAtMs > 0L) {
+                                stringResource(R.string.groups_last_sync, timeFmt.format(Date(group.lastSyncAtMs)))
+                            } else {
+                                stringResource(R.string.groups_never_synced)
+                            }
+                            ListItem(
+                                modifier = Modifier.clickable {
+                                    if (!isActive) {
+                                        scope.launch {
+                                            repo.switchGroup(group.id)
+                                            onShowMessage(context.getString(R.string.groups_switched_snack, group.label))
+                                        }
+                                    }
+                                },
+                                leadingContent = {
+                                    ChildAvatar(
+                                        name = group.label,
+                                        colorHex = if (isActive) "#1A73E8" else "#4E5E7A",
+                                        size = 38.dp
+                                    )
+                                },
+                                headlineContent = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            group.label,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (isActive) {
+                                            StatusBadge(
+                                                text = stringResource(R.string.groups_active_badge),
+                                                textColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                backgroundColor = MaterialTheme.colorScheme.primaryContainer
+                                            )
+                                        }
+                                    }
+                                },
+                                supportingContent = {
+                                    Text(
+                                        "${group.serverUrl} · $syncText",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                trailingContent = {
+                                    Row {
+                                        IconButton(onClick = { onRenameGroup(group) }) {
+                                            Icon(Icons.Rounded.Edit, contentDescription = stringResource(R.string.common_rename))
+                                        }
+                                        IconButton(onClick = { onRemoveGroup(group) }) {
+                                            Icon(
+                                                Icons.Rounded.Delete,
+                                                contentDescription = stringResource(R.string.common_unlink),
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
+                                },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                            )
+                            if (idx < snapshot.managedGroups.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            SectionHeader(title = stringResource(R.string.devices_server_section))
             SurfaceCard {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        ServerDefaults.SERVER_EXPLANATION_TEXT,
+                        stringResource(R.string.server_explanation),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     if (snapshot.isPaired) {
                         Text(
-                            "Server collegato",
+                            stringResource(R.string.devices_server_connected),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -297,14 +426,14 @@ fun DevicesScreen(
                             )
                         )
                         Text(
-                            "Per cambiare server, scollega prima questo dispositivo con «Esci da questo dispositivo».",
+                            stringResource(R.string.devices_server_change_hint),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else if (!editingServer) {
                         Text(
-                            if (snapshot.serverUrl.isNotBlank()) "Server impostato: ${snapshot.serverUrl}"
-                            else "Nessun server configurato",
+                            if (snapshot.serverUrl.isNotBlank()) stringResource(R.string.devices_server_current, snapshot.serverUrl)
+                            else stringResource(R.string.devices_server_none),
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontFamily = if (snapshot.serverUrl.isNotBlank()) FontFamily.Monospace else FontFamily.Default
                             ),
@@ -329,13 +458,18 @@ fun DevicesScreen(
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                             ) {
-                                Text(if (snapshot.serverUrl.isNotBlank()) "Cambia server" else "Configura server")
+                                Text(
+                                    stringResource(
+                                        if (snapshot.serverUrl.isNotBlank()) R.string.devices_server_change_btn
+                                        else R.string.devices_server_configure_btn
+                                    )
+                                )
                             }
                             if (snapshot.serverUrl.isNotBlank()) {
                                 FilledTonalButton(
                                     onClick = {
                                         val targetUrl = UrlPolicy.normalizeServerUrl(snapshot.serverUrl)
-                                        val vErr = UrlPolicy.validateServerUrl(targetUrl)
+                                        val vErr = UiStrings.urlValidationError(context, targetUrl)
                                         if (vErr != null) {
                                             verifiedServerUrl = null
                                             healthOk = false
@@ -349,7 +483,8 @@ fun DevicesScreen(
                                                 is ApiResult.Ok -> {
                                                     verifiedServerUrl = targetUrl
                                                     healthOk = true
-                                                    healthMessage = UrlPolicy.formatHealthOkMessage(
+                                                    healthMessage = UiStrings.healthOkMessage(
+                                                        context,
                                                         r.data.app,
                                                         r.data.version
                                                     )
@@ -357,7 +492,7 @@ fun DevicesScreen(
                                                 is ApiResult.Err -> {
                                                     verifiedServerUrl = null
                                                     healthOk = false
-                                                    healthMessage = UrlPolicy.mapHealthErrorMessage(r.code, r.message)
+                                                    healthMessage = UiStrings.healthErrorMessage(context, r.code, r.message)
                                                 }
                                             }
                                             checkingServer = false
@@ -366,7 +501,11 @@ fun DevicesScreen(
                                     enabled = !checkingServer && !busy,
                                     modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
-                                    Text(if (checkingServer) "Verifica…" else "Verifica")
+                                    Text(
+                                        stringResource(
+                                            if (checkingServer) R.string.common_verifying else R.string.common_verify
+                                        )
+                                    )
                                 }
                             }
                         }
@@ -381,7 +520,7 @@ fun DevicesScreen(
                                     healthMessage = null
                                 }
                             },
-                            label = { Text("Indirizzo del tuo server (HTTPS)") },
+                            label = { Text(stringResource(R.string.onb_server_url_label)) },
                             placeholder = { Text(ServerDefaults.PLACEHOLDER_SERVER_URL) },
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Uri,
@@ -389,7 +528,10 @@ fun DevicesScreen(
                             ),
                             isError = serverInputError != null,
                             supportingText = {
-                                Text(serverInputError ?: "Esempio: ${ServerDefaults.PLACEHOLDER_SERVER_URL}")
+                                Text(
+                                    serverInputError
+                                        ?: stringResource(R.string.onb_server_url_example, ServerDefaults.PLACEHOLDER_SERVER_URL)
+                                )
                             },
                             singleLine = true,
                             shape = MaterialTheme.shapes.medium,
@@ -402,7 +544,7 @@ fun DevicesScreen(
                             onClick = {
                                 val targetUrl = UrlPolicy.normalizeServerUrl(serverUrlInput)
                                 serverUrlInput = targetUrl
-                                val vErr = UrlPolicy.validateServerUrl(targetUrl)
+                                val vErr = UiStrings.urlValidationError(context, targetUrl)
                                 if (vErr != null) {
                                     verifiedServerUrl = null
                                     healthOk = false
@@ -416,7 +558,8 @@ fun DevicesScreen(
                                         is ApiResult.Ok -> {
                                             verifiedServerUrl = targetUrl
                                             healthOk = true
-                                            healthMessage = UrlPolicy.formatHealthOkMessage(
+                                            healthMessage = UiStrings.healthOkMessage(
+                                                context,
                                                 r.data.app,
                                                 r.data.version
                                             )
@@ -424,7 +567,7 @@ fun DevicesScreen(
                                         is ApiResult.Err -> {
                                             verifiedServerUrl = null
                                             healthOk = false
-                                            healthMessage = UrlPolicy.mapHealthErrorMessage(r.code, r.message)
+                                            healthMessage = UiStrings.healthErrorMessage(context, r.code, r.message)
                                         }
                                     }
                                     checkingServer = false
@@ -435,20 +578,25 @@ fun DevicesScreen(
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
                         ) {
-                            Text(if (checkingServer) "Verifica in corso…" else "Verifica server")
+                            Text(
+                                stringResource(
+                                    if (checkingServer) R.string.onb_verifying_server
+                                    else R.string.onb_verify_server
+                                )
+                            )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
                                     repo.store.setServerUrl(normalizedServerInput)
                                     editingServer = false
-                                    onShowMessage("Server di sincronizzazione salvato.")
+                                    onShowMessage(context.getString(R.string.devices_server_saved))
                                 },
                                 enabled = isEditorServerVerified && !checkingServer,
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
-                            ) { Text("Salva server") }
+                            ) { Text(stringResource(R.string.devices_server_save_btn)) }
                             OutlinedButton(
                                 onClick = {
                                     editingServer = false
@@ -460,7 +608,7 @@ fun DevicesScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
-                            ) { Text("Annulla") }
+                            ) { Text(stringResource(R.string.common_cancel)) }
                         }
                     }
                 }
@@ -468,13 +616,13 @@ fun DevicesScreen(
 
             PersonalServerBenefitsCard(
                 enabled = !busy,
+                showLocalModeNote = DeviceRolePolicy.allowsLocalMode(snapshot.deviceRole),
                 onOpenGuideFailed = {
-                    onShowMessage("Nessun browser disponibile su questo profilo. Apri: ${ServerGuideInfo.GUIDE_URL}")
+                    onShowMessage(context.getString(R.string.server_no_browser_short, ServerGuideInfo.GUIDE_URL))
                 }
             )
 
-            // Gestione codice famiglia
-            SectionHeader(title = "Famiglia")
+            SectionHeader(title = stringResource(R.string.devices_group_section))
             SurfaceCard {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -482,7 +630,7 @@ fun DevicesScreen(
                 ) {
                     if (snapshot.isPaired) {
                         Text(
-                            "Famiglia collegata",
+                            stringResource(R.string.devices_group_connected),
                             style = MaterialTheme.typography.titleSmall
                         )
                         if (snapshot.hasFamilyCode) {
@@ -496,7 +644,7 @@ fun DevicesScreen(
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Text(
-                                        "Codice famiglia",
+                                        stringResource(R.string.onb_group_code_label),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
@@ -524,7 +672,15 @@ fun DevicesScreen(
                                                 .weight(1f)
                                                 .heightIn(min = 48.dp)
                                         ) {
-                                            Text(if (revealedCode != null) "Nascondi" else "Mostra (PIN)")
+                                            Text(
+                                                stringResource(
+                                                    when {
+                                                        revealedCode != null -> R.string.devices_hide_btn
+                                                        snapshot.hasPin -> R.string.devices_show_pin_btn
+                                                        else -> R.string.devices_show_btn
+                                                    }
+                                                )
+                                            )
                                         }
                                         FilledTonalButton(
                                             onClick = {
@@ -537,21 +693,26 @@ fun DevicesScreen(
                                                 .weight(1f)
                                                 .heightIn(min = 48.dp)
                                         ) {
-                                            Text("Copia (PIN)")
+                                            Text(
+                                                stringResource(
+                                                    if (snapshot.hasPin) R.string.devices_copy_pin_btn
+                                                    else R.string.devices_copy_btn
+                                                )
+                                            )
                                         }
                                     }
                                 }
                             }
                         } else {
                             Text(
-                                "Nessun codice famiglia salvato localmente su questo dispositivo. Puoi rigenerarne uno nuovo qui sotto (i dispositivi collegati resteranno attivi).",
+                                stringResource(R.string.devices_no_local_code),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
 
                         Text(
-                            "Usa il codice famiglia per collegare altri dispositivi nel loro profilo secondario o per ripristinare un PIN dimenticato.",
+                            stringResource(R.string.devices_group_code_hint),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -562,7 +723,7 @@ fun DevicesScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                        ) { Text("Rigenera codice") }
+                        ) { Text(stringResource(R.string.devices_regen_btn)) }
 
                         OutlinedButton(
                             onClick = { requirePin { showSignOutConfirm = true } },
@@ -572,15 +733,14 @@ fun DevicesScreen(
                                 .heightIn(min = 48.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f))
-                        ) { Text("Esci da questo dispositivo") }
+                        ) { Text(stringResource(R.string.devices_sign_out_btn)) }
                     } else {
                         val hasServer = snapshot.serverUrl.isNotBlank()
                         Text(
-                            if (hasServer) {
-                                "Crea una nuova famiglia per sincronizzare categorie e limiti su tutti i dispositivi, oppure inserisci un codice famiglia esistente."
-                            } else {
-                                "Configura e verifica prima il tuo server nella sezione qui sopra."
-                            },
+                            stringResource(
+                                if (hasServer) R.string.devices_create_desc
+                                else R.string.devices_configure_server_first
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -594,10 +754,10 @@ fun DevicesScreen(
                                                 val formatted = AuthValidation.formatFamilyCode(r.data.familyCode)
                                                     ?: r.data.familyCode
                                                 newCodeDialogValue = formatted
-                                                onShowMessage("Nuova famiglia creata!")
+                                                onShowMessage(context.getString(R.string.devices_group_created_snack))
                                             }
                                             is ApiResult.Err -> {
-                                                onShowMessage(AuthValidation.mapAuthErrorMessage(r.code, r.message))
+                                                onShowMessage(UiStrings.authErrorMessage(context, r.code, r.message))
                                             }
                                         }
                                         busy = false
@@ -608,15 +768,22 @@ fun DevicesScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(52.dp)
-                        ) { Text(if (busy) "Creazione…" else "Crea una nuova famiglia") }
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (busy) R.string.onb_creating_group
+                                    else R.string.onb_create_group
+                                )
+                            )
+                        }
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                         OutlinedTextField(
                             value = familyCodeInput,
                             onValueChange = { familyCodeInput = it },
-                            label = { Text("Codice famiglia") },
-                            placeholder = { Text("TF-XXXX-XXXX-XXXX") },
+                            label = { Text(stringResource(R.string.onb_group_code_label)) },
+                            placeholder = { Text(stringResource(R.string.onb_group_code_placeholder)) },
                             keyboardOptions = KeyboardOptions(
                                 capitalization = KeyboardCapitalization.Characters,
                                 autoCorrectEnabled = false
@@ -629,7 +796,7 @@ fun DevicesScreen(
                             onClick = {
                                 requirePin {
                                     if (!AuthValidation.isValidFamilyCode(familyCodeInput)) {
-                                        onShowMessage("Inserisci un codice famiglia valido (es. TF-XXXX-XXXX-XXXX).")
+                                        onShowMessage(context.getString(R.string.repo_err_invalid_group_code))
                                         return@requirePin
                                     }
                                     busy = true
@@ -638,10 +805,10 @@ fun DevicesScreen(
                                             is ApiResult.Ok -> {
                                                 familyCodeInput = ""
                                                 revealedCode = null
-                                                onShowMessage("Dispositivo collegato alla famiglia!")
+                                                onShowMessage(context.getString(R.string.devices_group_joined_snack))
                                             }
                                             is ApiResult.Err -> {
-                                                onShowMessage(AuthValidation.mapAuthErrorMessage(r.code, r.message))
+                                                onShowMessage(UiStrings.authErrorMessage(context, r.code, r.message))
                                             }
                                         }
                                         busy = false
@@ -652,26 +819,51 @@ fun DevicesScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                        ) { Text(if (busy) "Collegamento…" else "Collega con codice famiglia") }
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (busy) R.string.onb_connecting
+                                    else R.string.onb_join_group_btn
+                                )
+                            )
+                        }
                     }
                 }
             }
 
-            // Elenco dispositivi sincronizzati
-            SectionHeader(title = "Dispositivi nel gruppo")
-            if (snapshot.devices.isEmpty()) {
+            val childDevices = snapshot.devices.filter { dev ->
+                val effRole = if (dev.deviceId == snapshot.deviceId) snapshot.deviceRole else dev.role
+                effRole == DeviceRole.CHILD
+            }
+            val parentDevices = snapshot.devices.filter { dev ->
+                val effRole = if (dev.deviceId == snapshot.deviceId) snapshot.deviceRole else dev.role
+                effRole == DeviceRole.PARENT
+            }
+
+            SectionHeader(
+                title = stringResource(
+                    if (isSelfMode) R.string.devices_list_controlled_self
+                    else R.string.devices_list_controlled_minor
+                )
+            )
+            if (childDevices.isEmpty()) {
                 SurfaceCard {
                     Text(
-                        "Nessun altro dispositivo sincronizzato ancora.",
+                        stringResource(
+                            if (isSelfMode) R.string.devices_list_empty_self
+                            else R.string.devices_list_empty_minor
+                        ),
                         modifier = Modifier.padding(16.dp),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             } else {
+                val neverText = stringResource(R.string.devices_never)
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    snapshot.devices.forEach { dev ->
+                    childDevices.forEach { dev ->
                         val isSelf = dev.deviceId == snapshot.deviceId
+                        val lastSeen = if (dev.lastSeenAtMs > 0) timeFmt.format(Date(dev.lastSeenAtMs)) else neverText
                         SurfaceCard {
                             Column(modifier = Modifier.padding(bottom = 8.dp)) {
                                 ListItem(
@@ -685,22 +877,35 @@ fun DevicesScreen(
                                     },
                                     headlineContent = {
                                         Text(
-                                            dev.deviceName + if (isSelf) " (questo)" else "",
+                                            if (isSelf) stringResource(R.string.common_this_suffix, dev.deviceName)
+                                            else dev.deviceName,
                                             style = MaterialTheme.typography.titleSmall
                                         )
                                     },
                                     supportingContent = {
                                         Text(
-                                            "Ultimo contatto: ${if (dev.lastSeenAtMs > 0) timeFmt.format(Date(dev.lastSeenAtMs)) else "mai"} · Oggi: ${LimitEngine.formatDuration(dev.todaySeconds)}",
+                                            stringResource(
+                                                R.string.devices_last_contact,
+                                                lastSeen,
+                                                LimitEngine.formatDuration(dev.todaySeconds)
+                                            ),
                                             style = MaterialTheme.typography.bodySmall
                                         )
                                     },
                                     trailingContent = {
                                         if (dev.revokedPermissions.isEmpty()) {
-                                            StatusBadge("Protetto", ext.onSuccessContainer, ext.successContainer)
+                                            StatusBadge(
+                                                stringResource(R.string.devices_protected),
+                                                ext.onSuccessContainer,
+                                                ext.successContainer
+                                            )
                                         } else {
                                             StatusBadge(
-                                                "${dev.revokedPermissions.size} perm. KO",
+                                                pluralStringResource(
+                                                    R.plurals.permissions_ko_badge,
+                                                    dev.revokedPermissions.size,
+                                                    dev.revokedPermissions.size
+                                                ),
                                                 MaterialTheme.colorScheme.onErrorContainer,
                                                 MaterialTheme.colorScheme.errorContainer
                                             )
@@ -711,7 +916,10 @@ fun DevicesScreen(
 
                                 if (dev.revokedPermissions.isNotEmpty()) {
                                     Text(
-                                        "Permessi mancanti/revocati: ${dev.revokedPermissions.joinToString(", ")}",
+                                        stringResource(
+                                            R.string.devices_revoked_perms,
+                                            dev.revokedPermissions.joinToString(", ")
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.error,
                                         modifier = Modifier.padding(horizontal = 16.dp)
@@ -725,12 +933,18 @@ fun DevicesScreen(
                                     TextButton(
                                         onClick = { requirePin { renameTarget = dev.deviceId to dev.deviceName } },
                                         modifier = Modifier.heightIn(min = 48.dp)
-                                    ) { Text("Rinomina") }
+                                    ) { Text(stringResource(R.string.common_rename)) }
                                     TextButton(
                                         onClick = { requirePin { removeTarget = dev } },
                                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                                         modifier = Modifier.heightIn(min = 48.dp)
-                                    ) { Text(if (isSelf) "Scollega" else "Rimuovi") }
+                                    ) {
+                                        Text(
+                                            stringResource(
+                                                if (isSelf) R.string.common_unlink else R.string.common_remove
+                                            )
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -738,7 +952,72 @@ fun DevicesScreen(
                 }
             }
 
-            // Privacy
+            if (parentDevices.isNotEmpty()) {
+                val neverText = stringResource(R.string.devices_never)
+                SectionHeader(title = stringResource(R.string.devices_list_parent))
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    parentDevices.forEach { dev ->
+                        val isSelf = dev.deviceId == snapshot.deviceId
+                        val lastSeen = if (dev.lastSeenAtMs > 0) timeFmt.format(Date(dev.lastSeenAtMs)) else neverText
+                        SurfaceCard {
+                            Column(modifier = Modifier.padding(bottom = 8.dp)) {
+                                ListItem(
+                                    leadingContent = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Phone,
+                                            contentDescription = null,
+                                            tint = if (isSelf) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    headlineContent = {
+                                        Text(
+                                            if (isSelf) stringResource(R.string.common_this_suffix, dev.deviceName)
+                                            else dev.deviceName,
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                    },
+                                    supportingContent = {
+                                        Text(
+                                            stringResource(R.string.devices_last_contact_parent, lastSeen),
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    },
+                                    trailingContent = {
+                                        StatusBadge(
+                                            stringResource(R.string.role_minor_parent_short),
+                                            MaterialTheme.colorScheme.onPrimaryContainer,
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        )
+                                    },
+                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    TextButton(
+                                        onClick = { requirePin { renameTarget = dev.deviceId to dev.deviceName } },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) { Text(stringResource(R.string.common_rename)) }
+                                    TextButton(
+                                        onClick = { requirePin { removeTarget = dev } },
+                                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text(
+                                            stringResource(
+                                                if (isSelf) R.string.common_unlink else R.string.common_remove
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             OutlinedSectionCard {
                 ListItem(
                     leadingContent = {
@@ -749,11 +1028,11 @@ fun DevicesScreen(
                         )
                     },
                     headlineContent = {
-                        Text("Privacy e isolamento", style = MaterialTheme.typography.titleSmall)
+                        Text(stringResource(R.string.devices_privacy_title), style = MaterialTheme.typography.titleSmall)
                     },
                     supportingContent = {
                         Text(
-                            "L'app raccoglie solo package name, categoria, minuti di utilizzo, stato permessi e un ID dispositivo pseudonimo. Il codice famiglia è cifrato con Android Keystore. Nessun contenuto, nessuna posizione, nessun dato del profilo primario dei genitori.",
+                            stringResource(R.string.devices_privacy_body),
                             style = MaterialTheme.typography.bodySmall
                         )
                     },
@@ -769,10 +1048,8 @@ fun DevicesScreen(
         AlertDialog(
             onDismissRequest = { showRegenerateConfirm = false },
             containerColor = TempoTheme.extended.dialogContainer,
-            title = { Text("Rigenerare il codice famiglia?") },
-            text = {
-                Text("Il codice precedente smetterà subito di funzionare per collegare nuovi dispositivi o ripristinare il PIN. I dispositivi già collegati resteranno connessi.")
-            },
+            title = { Text(stringResource(R.string.devices_regen_confirm_title)) },
+            text = { Text(stringResource(R.string.devices_regen_confirm_msg)) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -783,19 +1060,19 @@ fun DevicesScreen(
                                 is ApiResult.Ok -> {
                                     revealedCode = null
                                     newCodeDialogValue = r.data
-                                    onShowMessage("Codice famiglia rigenerato.")
+                                    onShowMessage(context.getString(R.string.devices_regen_done))
                                 }
                                 is ApiResult.Err -> {
-                                    onShowMessage(AuthValidation.mapAuthErrorMessage(r.code, r.message))
+                                    onShowMessage(UiStrings.authErrorMessage(context, r.code, r.message))
                                 }
                             }
                             busy = false
                         }
                     }
-                ) { Text("Rigenera") }
+                ) { Text(stringResource(R.string.devices_regen_action)) }
             },
             dismissButton = {
-                TextButton(onClick = { showRegenerateConfirm = false }) { Text("Annulla") }
+                TextButton(onClick = { showRegenerateConfirm = false }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -804,11 +1081,11 @@ fun DevicesScreen(
         AlertDialog(
             onDismissRequest = { newCodeDialogValue = null },
             containerColor = TempoTheme.extended.dialogContainer,
-            title = { Text("Salva il tuo codice famiglia") },
+            title = { Text(stringResource(R.string.devices_save_code_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Conservalo in un luogo sicuro: ti servirà per collegare altri dispositivi e per ripristinare il PIN genitore. Il server non lo conserva in chiaro.",
+                        stringResource(R.string.devices_save_code_msg),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -827,10 +1104,10 @@ fun DevicesScreen(
                         copyToClipboard(generatedCode)
                         newCodeDialogValue = null
                     }
-                ) { Text("Copia e chiudi") }
+                ) { Text(stringResource(R.string.devices_copy_and_close)) }
             },
             dismissButton = {
-                TextButton(onClick = { newCodeDialogValue = null }) { Text("Chiudi") }
+                TextButton(onClick = { newCodeDialogValue = null }) { Text(stringResource(R.string.common_close)) }
             }
         )
     }
@@ -840,10 +1117,8 @@ fun DevicesScreen(
             onDismissRequest = { showSignOutConfirm = false },
             containerColor = TempoTheme.extended.dialogContainer,
             icon = { Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-            title = { Text("Esci da questo dispositivo?") },
-            text = {
-                Text("Il token di questo dispositivo verrà revocato e i dati locali della famiglia rimossi. Potrai ricollegarti in seguito con il codice famiglia.")
-            },
+            title = { Text(stringResource(R.string.devices_sign_out_title)) },
+            text = { Text(stringResource(R.string.devices_sign_out_msg)) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -857,17 +1132,25 @@ fun DevicesScreen(
                         scope.launch {
                             repo.signOutCurrentDevice()
                             busy = false
-                            onShowMessage("Dispositivo scollegato. Modalità locale attiva.")
+                            onShowMessage(
+                                context.getString(
+                                    if (snapshot.deviceRole == DeviceRole.PARENT) {
+                                        R.string.devices_signed_out_parent
+                                    } else {
+                                        R.string.devices_signed_out_local
+                                    }
+                                )
+                            )
                         }
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
                     )
-                ) { Text("Esci") }
+                ) { Text(stringResource(R.string.common_sign_out)) }
             },
             dismissButton = {
-                TextButton(onClick = { showSignOutConfirm = false }) { Text("Annulla") }
+                TextButton(onClick = { showSignOutConfirm = false }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -878,12 +1161,12 @@ fun DevicesScreen(
             onDismissRequest = { renameTarget = null },
             containerColor = TempoTheme.extended.dialogContainer,
             icon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-            title = { Text("Rinomina dispositivo") },
+            title = { Text(stringResource(R.string.devices_rename_title)) },
             text = {
                 OutlinedTextField(
                     value = newName,
                     onValueChange = { newName = it },
-                    label = { Text("Nome dispositivo") },
+                    label = { Text(stringResource(R.string.devices_rename_label)) },
                     singleLine = true,
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
@@ -895,15 +1178,15 @@ fun DevicesScreen(
                         renameTarget = null
                         scope.launch {
                             when (val r = repo.renameRemoteDevice(devId, newName)) {
-                                is ApiResult.Ok -> onShowMessage("Nome aggiornato.")
-                                is ApiResult.Err -> onShowMessage("Errore rinomina: ${r.message}")
+                                is ApiResult.Ok -> onShowMessage(context.getString(R.string.devices_rename_done))
+                                is ApiResult.Err -> onShowMessage(context.getString(R.string.devices_rename_error, r.message))
                             }
                         }
                     }
-                ) { Text("Salva") }
+                ) { Text(stringResource(R.string.common_save)) }
             },
             dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("Annulla") }
+                TextButton(onClick = { renameTarget = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -913,16 +1196,16 @@ fun DevicesScreen(
             onDismissRequest = { removeTarget = null },
             containerColor = TempoTheme.extended.dialogContainer,
             icon = { Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-            title = { Text("Rimuovi ${dev.deviceName}?") },
-            text = { Text("Il token di questo dispositivo verrà revocato subito.") },
+            title = { Text(stringResource(R.string.devices_remove_title, dev.deviceName)) },
+            text = { Text(stringResource(R.string.devices_remove_msg)) },
             confirmButton = {
                 Button(
                     onClick = {
                         removeTarget = null
                         scope.launch {
                             when (val r = repo.removeRemoteDevice(dev.deviceId)) {
-                                is ApiResult.Ok -> onShowMessage("Dispositivo rimosso.")
-                                is ApiResult.Err -> onShowMessage("Errore rimozione: ${r.message}")
+                                is ApiResult.Ok -> onShowMessage(context.getString(R.string.devices_remove_done))
+                                is ApiResult.Err -> onShowMessage(context.getString(R.string.devices_remove_error, r.message))
                             }
                         }
                     },
@@ -930,10 +1213,10 @@ fun DevicesScreen(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
                     )
-                ) { Text("Rimuovi") }
+                ) { Text(stringResource(R.string.common_remove)) }
             },
             dismissButton = {
-                TextButton(onClick = { removeTarget = null }) { Text("Annulla") }
+                TextButton(onClick = { removeTarget = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -952,7 +1235,9 @@ private fun HealthStatusCard(ok: Boolean, message: String) {
         ) {
             Icon(
                 imageVector = if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
-                contentDescription = if (ok) "Server verificato" else "Errore server",
+                contentDescription = stringResource(
+                    if (ok) R.string.onb_server_verified_cd else R.string.onb_server_error_cd
+                ),
                 tint = if (ok) ext.success else MaterialTheme.colorScheme.error,
                 modifier = Modifier.size(20.dp)
             )

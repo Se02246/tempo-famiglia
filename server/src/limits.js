@@ -86,6 +86,52 @@ export function computeDayTotals(family, dayKey) {
       ? config.exemptPackages.filter((p) => typeof p === 'string')
       : []
   );
+  const globalExemptCatSet = new Set(
+    Array.isArray(config.globalExemptCategoryIds)
+      ? config.globalExemptCategoryIds.filter((c) => typeof c === 'string')
+      : []
+  );
+  const globalExemptPkgSet = new Set(
+    Array.isArray(config.globalExemptPackages)
+      ? config.globalExemptPackages.filter((p) => typeof p === 'string')
+      : []
+  );
+  const defaultDeviceExemptCatSet = new Set(
+    Array.isArray(config.deviceExemptCategoryIds)
+      ? config.deviceExemptCategoryIds.filter((c) => typeof c === 'string')
+      : []
+  );
+  const defaultDeviceExemptPkgSet = new Set(
+    Array.isArray(config.deviceExemptPackages)
+      ? config.deviceExemptPackages.filter((p) => typeof p === 'string')
+      : []
+  );
+  const deviceExemptionsByDevice =
+    config.deviceExemptionsByDevice && typeof config.deviceExemptionsByDevice === 'object'
+      ? config.deviceExemptionsByDevice
+      : {};
+
+  const getDeviceExemptions = (devId) => {
+    if (Object.prototype.hasOwnProperty.call(deviceExemptionsByDevice, devId)) {
+      const entry = deviceExemptionsByDevice[devId] || {};
+      return {
+        catSet: new Set(Array.isArray(entry.categoryIds) ? entry.categoryIds.filter((c) => typeof c === 'string') : []),
+        pkgSet: new Set(Array.isArray(entry.packages) ? entry.packages.filter((p) => typeof p === 'string') : []),
+      };
+    }
+    return { catSet: defaultDeviceExemptCatSet, pkgSet: defaultDeviceExemptPkgSet };
+  };
+
+  const isExemptFromGlobal = (pkg, catId) =>
+    exemptSet.has(pkg) || globalExemptPkgSet.has(pkg) || (catId !== null && globalExemptCatSet.has(catId));
+
+  const isExemptFromDevice = (devId, pkg, catId) => {
+    if (exemptSet.has(pkg)) return true;
+    const { catSet, pkgSet } = getDeviceExemptions(devId);
+    if (pkgSet.has(pkg)) return true;
+    return catId !== null && catSet.has(catId);
+  };
+
   const activeDefaultCatId =
     typeof config.defaultCategoryId === 'string' &&
     categories.some((c) => c && c.id === config.defaultCategoryId && c.enabled)
@@ -99,6 +145,7 @@ export function computeDayTotals(family, dayKey) {
   };
 
   let totalSeconds = 0;
+  let globalCountedSeconds = 0;
   const packageSeconds = {};
   const categorySeconds = {};
   const byDevice = {};
@@ -112,18 +159,27 @@ export function computeDayTotals(family, dayKey) {
       deviceId,
       deviceName: family.devices?.[deviceId]?.deviceName || deviceId,
       usedSeconds: 0,
+      countedSeconds: 0,
       byCategory: {},
+      byPackage: {},
     };
     for (const [pkg, rawSecs] of Object.entries(pkgMap || {})) {
       const secs = Number.isFinite(rawSecs) && rawSecs > 0 ? Math.round(rawSecs) : 0;
       if (secs <= 0) continue;
       totalSeconds += secs;
       devEntry.usedSeconds += secs;
+      devEntry.byPackage[pkg] = (devEntry.byPackage[pkg] || 0) + secs;
       packageSeconds[pkg] = (packageSeconds[pkg] || 0) + secs;
       const catId = resolveCategoryId(pkg);
       if (catId) {
         categorySeconds[catId] = (categorySeconds[catId] || 0) + secs;
         devEntry.byCategory[catId] = (devEntry.byCategory[catId] || 0) + secs;
+      }
+      if (!isExemptFromGlobal(pkg, catId)) {
+        globalCountedSeconds += secs;
+      }
+      if (!isExemptFromDevice(deviceId, pkg, catId)) {
+        devEntry.countedSeconds += secs;
       }
     }
     byDevice[deviceId] = devEntry;
@@ -141,14 +197,16 @@ export function computeDayTotals(family, dayKey) {
         deviceId: devId,
         deviceName: family.devices?.[devId]?.deviceName || devId,
         usedSeconds: 0,
+        countedSeconds: 0,
         byCategory: {},
+        byPackage: {},
       };
     }
     const devEntry = byDevice[devId];
     const limitSeconds = getEffectiveDeviceLimitSeconds(devId, config, dayKey, dayOfWeek);
     const extraSeconds = getEffectiveDeviceExtraSeconds(devId, config, dayKey);
-    const remainingSeconds = limitSeconds === null ? null : Math.max(0, limitSeconds - devEntry.usedSeconds);
-    const blocked = limitSeconds !== null && devEntry.usedSeconds >= limitSeconds;
+    const remainingSeconds = limitSeconds === null ? null : Math.max(0, limitSeconds - devEntry.countedSeconds);
+    const blocked = limitSeconds !== null && devEntry.countedSeconds >= limitSeconds;
     devEntry.limitSeconds = limitSeconds;
     devEntry.extraSeconds = extraSeconds;
     devEntry.remainingSeconds = remainingSeconds;
@@ -161,7 +219,7 @@ export function computeDayTotals(family, dayKey) {
     0,
     Math.round(Number(config.dailyAdjustments?.[dayKey]?.extraGlobalMinutes || 0) * 60)
   );
-  const globalBlocked = globalLimitSeconds !== null && totalSeconds >= globalLimitSeconds;
+  const globalBlocked = globalLimitSeconds !== null && globalCountedSeconds >= globalLimitSeconds;
 
   const byCategory = {};
   const blockedCategories = [];
@@ -208,7 +266,8 @@ export function computeDayTotals(family, dayKey) {
     const overrideBlocked = limitSeconds !== null && usedSeconds >= limitSeconds;
     const catId = resolveCategoryId(pkg);
     const catBlocked = catId ? Boolean(byCategory[catId]?.blocked) : false;
-    const blocked = overrideBlocked || catBlocked || (globalBlocked && (catId !== null || limitSeconds !== null));
+    const exemptFromGlobal = isExemptFromGlobal(pkg, catId);
+    const blocked = overrideBlocked || catBlocked || (globalBlocked && !exemptFromGlobal && (catId !== null || limitSeconds !== null));
     if (blocked) {
       blockedPackagesSet.add(pkg);
     }
@@ -226,9 +285,10 @@ export function computeDayTotals(family, dayKey) {
     resetVersion: Number(dayBucket.resetVersion || 0),
     resetAtMs: Number(dayBucket.resetAtMs || 0),
     totalSeconds,
+    globalCountedSeconds,
     globalLimitSeconds,
     globalExtraSeconds,
-    globalRemainingSeconds: globalLimitSeconds === null ? null : Math.max(0, globalLimitSeconds - totalSeconds),
+    globalRemainingSeconds: globalLimitSeconds === null ? null : Math.max(0, globalLimitSeconds - globalCountedSeconds),
     globalBlocked,
     byCategory,
     byPackage,

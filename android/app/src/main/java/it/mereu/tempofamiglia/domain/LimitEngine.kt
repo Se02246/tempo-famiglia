@@ -79,6 +79,58 @@ object LimitEngine {
     fun isManagedPackage(config: FamilyConfig, packageName: String): Boolean =
         findCategoryForPackage(config, packageName) != null || config.appOverrides.containsKey(packageName)
 
+    fun hasCustomDeviceExemptions(config: FamilyConfig, deviceId: String): Boolean =
+        config.deviceExemptionsByDevice.containsKey(deviceId)
+
+    fun effectiveDeviceExemptions(config: FamilyConfig, deviceId: String): LimitExemptions =
+        config.deviceExemptionsByDevice[deviceId]
+            ?: if (config.deviceExemptionsByDevice.containsKey(deviceId)) {
+                LimitExemptions()
+            } else {
+                LimitExemptions(
+                    categoryIds = config.deviceExemptCategoryIds,
+                    packages = config.deviceExemptPackages
+                )
+            }
+
+    fun isPackageExemptFromGlobalLimit(
+        config: FamilyConfig,
+        packageName: String,
+        selfPackageName: String = "it.mereu.tempofamiglia"
+    ): Boolean {
+        if (isExemptPackage(packageName, selfPackageName)) return true
+        if (config.exemptPackages.contains(packageName)) return true
+        if (config.globalExemptPackages.contains(packageName)) return true
+        val cat = findCategoryForPackage(config, packageName, selfPackageName)
+        return cat != null && config.globalExemptCategoryIds.contains(cat.id)
+    }
+
+    fun isPackageExemptFromDeviceLimit(
+        config: FamilyConfig,
+        deviceId: String,
+        packageName: String,
+        selfPackageName: String = "it.mereu.tempofamiglia"
+    ): Boolean {
+        if (isExemptPackage(packageName, selfPackageName)) return true
+        if (config.exemptPackages.contains(packageName)) return true
+        val exemptions = effectiveDeviceExemptions(config, deviceId)
+        if (exemptions.packages.contains(packageName)) return true
+        val cat = findCategoryForPackage(config, packageName, selfPackageName)
+        return cat != null && exemptions.categoryIds.contains(cat.id)
+    }
+
+    fun isPackageExemptFromDowntime(
+        config: FamilyConfig,
+        packageName: String,
+        selfPackageName: String = "it.mereu.tempofamiglia"
+    ): Boolean {
+        if (isExemptPackage(packageName, selfPackageName)) return true
+        if (config.exemptPackages.contains(packageName)) return true
+        if (config.downtime.exemptPackages.contains(packageName)) return true
+        val cat = findCategoryForPackage(config, packageName, selfPackageName)
+        return cat != null && config.downtime.exemptCategoryIds.contains(cat.id)
+    }
+
     fun effectiveCategoryLimitMinutes(
         category: CategoryRule,
         config: FamilyConfig,
@@ -86,17 +138,18 @@ object LimitEngine {
         dayOfWeek: Int
     ): Int? {
         if (!category.enabled) return null
-        val base = if (category.perDayLimits.containsKey(dayOfWeek)) {
+        val rawBase = if (category.perDayLimits.containsKey(dayOfWeek)) {
             category.perDayLimits[dayOfWeek]
         } else {
             category.dailyLimitMinutes
-        } ?: return null
+        }
+        val base = LimitSliderPolicy.normalizeStoredLimit(rawBase) ?: return null
         val extra = config.dailyAdjustments[dayKey]?.extraByCategoryMinutes?.get(category.id) ?: 0
         return max(0, base + extra)
     }
 
     fun effectiveGlobalLimitMinutes(config: FamilyConfig, dayKey: String): Int? {
-        val base = config.globalDailyLimitMinutes ?: return null
+        val base = LimitSliderPolicy.normalizeStoredLimit(config.globalDailyLimitMinutes) ?: return null
         val extra = config.dailyAdjustments[dayKey]?.extraGlobalMinutes ?: 0
         return max(0, base + extra)
     }
@@ -112,15 +165,106 @@ object LimitEngine {
         dayKey: String,
         dayOfWeek: Int
     ): Int? {
-        val base: Int = (if (config.deviceLimitOverrides.containsKey(deviceId)) {
+        val rawBase = if (config.deviceLimitOverrides.containsKey(deviceId)) {
             config.deviceLimitOverrides[deviceId]
         } else if (config.devicePerDayLimits.containsKey(dayOfWeek)) {
             config.devicePerDayLimits[dayOfWeek]
         } else {
             config.deviceDailyLimitMinutes
-        }) ?: return null
+        }
+        val base = LimitSliderPolicy.normalizeStoredLimit(rawBase) ?: return null
         val extra = config.dailyAdjustments[dayKey]?.extraByDeviceMinutes?.get(deviceId) ?: 0
         return max(0, base + extra)
+    }
+
+    fun resolveDeviceLimit(
+        config: FamilyConfig,
+        deviceId: String,
+        mode: DeviceLimitMode,
+        dayKey: String,
+        dayOfWeek: Int
+    ): ResolvedDeviceLimit {
+        val extra = config.dailyAdjustments[dayKey]?.extraByDeviceMinutes?.get(deviceId) ?: 0
+        val effectiveGlobal = effectiveGlobalLimitMinutes(config, dayKey)
+        return when (mode) {
+            is DeviceLimitMode.Default -> {
+                val hasPerDay = config.devicePerDayLimits.containsKey(dayOfWeek)
+                val rawBase = if (hasPerDay) config.devicePerDayLimits[dayOfWeek] else config.deviceDailyLimitMinutes
+                val base = LimitSliderPolicy.normalizeStoredLimit(rawBase)
+                when {
+                    base != null && hasPerDay -> ResolvedDeviceLimit(
+                        effectiveDeviceMinutes = max(0, base + extra),
+                        baseDeviceMinutes = base,
+                        extraDeviceMinutes = extra,
+                        effectiveGlobalMinutes = effectiveGlobal,
+                        source = DeviceLimitSource.GENERAL_DEVICE_PER_DAY
+                    )
+                    base != null -> ResolvedDeviceLimit(
+                        effectiveDeviceMinutes = max(0, base + extra),
+                        baseDeviceMinutes = base,
+                        extraDeviceMinutes = extra,
+                        effectiveGlobalMinutes = effectiveGlobal,
+                        source = DeviceLimitSource.GENERAL_DEVICE_DEFAULT
+                    )
+                    effectiveGlobal != null -> ResolvedDeviceLimit(
+                        effectiveDeviceMinutes = null,
+                        baseDeviceMinutes = null,
+                        extraDeviceMinutes = extra,
+                        effectiveGlobalMinutes = effectiveGlobal,
+                        source = DeviceLimitSource.GENERAL_GLOBAL_FALLBACK
+                    )
+                    else -> ResolvedDeviceLimit(
+                        effectiveDeviceMinutes = null,
+                        baseDeviceMinutes = null,
+                        extraDeviceMinutes = extra,
+                        effectiveGlobalMinutes = null,
+                        source = DeviceLimitSource.GENERAL_UNLIMITED
+                    )
+                }
+            }
+            is DeviceLimitMode.Minutes -> {
+                val base = LimitSliderPolicy.normalizeStoredLimit(mode.minutes)
+                if (base == null) {
+                    ResolvedDeviceLimit(
+                        effectiveDeviceMinutes = null,
+                        baseDeviceMinutes = null,
+                        extraDeviceMinutes = extra,
+                        effectiveGlobalMinutes = effectiveGlobal,
+                        source = DeviceLimitSource.UNLIMITED_DEVICE
+                    )
+                } else {
+                    ResolvedDeviceLimit(
+                        effectiveDeviceMinutes = max(0, base + extra),
+                        baseDeviceMinutes = base,
+                        extraDeviceMinutes = extra,
+                        effectiveGlobalMinutes = effectiveGlobal,
+                        source = DeviceLimitSource.CUSTOM_DEVICE
+                    )
+                }
+            }
+            is DeviceLimitMode.Unlimited -> ResolvedDeviceLimit(
+                effectiveDeviceMinutes = null,
+                baseDeviceMinutes = null,
+                extraDeviceMinutes = extra,
+                effectiveGlobalMinutes = effectiveGlobal,
+                source = DeviceLimitSource.UNLIMITED_DEVICE
+            )
+        }
+    }
+
+    fun resolveDeviceLimit(
+        config: FamilyConfig,
+        deviceId: String,
+        dayKey: String,
+        dayOfWeek: Int
+    ): ResolvedDeviceLimit {
+        val overrideVal = config.deviceLimitOverrides[deviceId]
+        val mode = when {
+            !config.deviceLimitOverrides.containsKey(deviceId) -> DeviceLimitMode.Default
+            LimitSliderPolicy.normalizeStoredLimit(overrideVal) == null -> DeviceLimitMode.Unlimited
+            else -> DeviceLimitMode.Minutes(LimitSliderPolicy.normalizeStoredLimit(overrideVal)!!)
+        }
+        return resolveDeviceLimit(config, deviceId, mode, dayKey, dayOfWeek)
     }
 
     /**
@@ -169,6 +313,7 @@ object LimitEngine {
 
         val packageSeconds = mutableMapOf<String, Int>()
         val deviceSeconds = mutableMapOf<String, Int>()
+        val deviceCountedSeconds = mutableMapOf<String, Int>()
 
         if (remoteTotals != null && remoteTotals.dayKey == dayKey) {
             for ((pkg, secs) in remoteTotals.byPackageSeconds) {
@@ -177,15 +322,55 @@ object LimitEngine {
             for ((devId, secs) in remoteTotals.byDeviceSeconds) {
                 if (secs > 0) deviceSeconds[devId] = (deviceSeconds[devId] ?: 0) + secs
             }
+            val remoteDeviceIds = remoteTotals.byDeviceSeconds.keys + remoteTotals.byDevicePackageSeconds.keys
+            for (devId in remoteDeviceIds) {
+                val counted = if (remoteTotals.byDevicePackageSeconds.containsKey(devId)) {
+                    val pkgMap = remoteTotals.byDevicePackageSeconds[devId].orEmpty()
+                    var sum = 0
+                    for ((pkg, secs) in pkgMap) {
+                        if (secs > 0 && !isPackageExemptFromDeviceLimit(config, devId, pkg)) {
+                            sum += secs
+                        }
+                    }
+                    sum
+                } else {
+                    val raw = max(0, remoteTotals.byDeviceSeconds[devId] ?: 0)
+                    val catMap = remoteTotals.byDeviceCategorySeconds[devId]
+                    if (catMap != null) {
+                        val exemptCats = effectiveDeviceExemptions(config, devId).categoryIds
+                        var excluded = 0
+                        for ((catId, secs) in catMap) {
+                            if (secs > 0 && exemptCats.contains(catId)) {
+                                excluded += secs
+                            }
+                        }
+                        max(0, raw - excluded)
+                    } else {
+                        raw
+                    }
+                }
+                if (counted > 0 || remoteTotals.byDeviceSeconds.containsKey(devId)) {
+                    deviceCountedSeconds[devId] = (deviceCountedSeconds[devId] ?: 0) + counted
+                }
+            }
         }
 
         for (delta in unsyncedLocalDeltas) {
             if (delta.synced || delta.dayKey != dayKey || delta.seconds <= 0) continue
             packageSeconds[delta.packageName] = (packageSeconds[delta.packageName] ?: 0) + delta.seconds
             deviceSeconds[localDeviceId] = (deviceSeconds[localDeviceId] ?: 0) + delta.seconds
+            if (!isPackageExemptFromDeviceLimit(config, localDeviceId, delta.packageName)) {
+                deviceCountedSeconds[localDeviceId] = (deviceCountedSeconds[localDeviceId] ?: 0) + delta.seconds
+            }
         }
 
         val totalSeconds = packageSeconds.values.sum()
+        var globalCountedSeconds = 0
+        for ((pkg, secs) in packageSeconds) {
+            if (secs > 0 && !isPackageExemptFromGlobalLimit(config, pkg)) {
+                globalCountedSeconds += secs
+            }
+        }
         val categorySeconds = mutableMapOf<String, Int>()
         for (cat in config.categories) {
             categorySeconds[cat.id] = 0
@@ -200,14 +385,15 @@ object LimitEngine {
         val globalLimitMin = effectiveGlobalLimitMinutes(config, dayKey)
         val globalLimitSec = globalLimitMin?.times(60)
         val globalExtraSec = max(0, (config.dailyAdjustments[dayKey]?.extraGlobalMinutes ?: 0) * 60)
-        val globalRemainingSec = globalLimitSec?.let { max(0, it - totalSeconds) }
-        val globalBlocked = globalLimitSec != null && totalSeconds >= globalLimitSec
+        val globalRemainingSec = globalLimitSec?.let { max(0, it - globalCountedSeconds) }
+        val globalBlocked = globalLimitSec != null && globalCountedSeconds >= globalLimitSec
 
         val currentDeviceUsedSec = deviceSeconds[localDeviceId] ?: 0
+        val currentDeviceCountedSec = deviceCountedSeconds[localDeviceId] ?: 0
         val currentDeviceLimitSec = effectiveDeviceLimitMinutes(config, localDeviceId, dayKey, dayOfWeek)?.times(60)
         val currentDeviceExtraSec = max(0, (config.dailyAdjustments[dayKey]?.extraByDeviceMinutes?.get(localDeviceId) ?: 0) * 60)
-        val currentDeviceRemainingSec = currentDeviceLimitSec?.let { max(0, it - currentDeviceUsedSec) }
-        val currentDeviceBlocked = currentDeviceLimitSec != null && currentDeviceUsedSec >= currentDeviceLimitSec
+        val currentDeviceRemainingSec = currentDeviceLimitSec?.let { max(0, it - currentDeviceCountedSec) }
+        val currentDeviceBlocked = currentDeviceLimitSec != null && currentDeviceCountedSec >= currentDeviceLimitSec
 
         val warningThresholdSec = max(1, config.warningThresholdMinutes) * 60
         val byCategory = linkedMapOf<String, CategoryTotal>()
@@ -246,12 +432,14 @@ object LimitEngine {
         val byPackage = mutableMapOf<String, PackageTotal>()
         for (pkg in allPackages) {
             val used = packageSeconds[pkg] ?: 0
-            val overrideLimitSec = config.appOverrides[pkg]?.let { max(0, it * 60) }
+            val overrideLimitSec = LimitSliderPolicy.normalizeStoredLimit(config.appOverrides[pkg])?.times(60)
             val cat = findCategoryForPackage(config, pkg)
             val catBlocked = cat != null && blockedCategories.contains(cat.id)
             val appBlocked = overrideLimitSec != null && used >= overrideLimitSec
             val managed = cat != null || overrideLimitSec != null
-            val blocked = appBlocked || catBlocked || ((globalBlocked || currentDeviceBlocked) && managed)
+            val exemptFromGlobal = isPackageExemptFromGlobalLimit(config, pkg)
+            val exemptFromDevice = isPackageExemptFromDeviceLimit(config, localDeviceId, pkg)
+            val blocked = appBlocked || catBlocked || (managed && ((globalBlocked && !exemptFromGlobal) || (currentDeviceBlocked && !exemptFromDevice)))
             if (blocked) blockedPackages.add(pkg)
             byPackage[pkg] = PackageTotal(
                 packageName = pkg,
@@ -279,7 +467,10 @@ object LimitEngine {
             byPackage = byPackage,
             byDeviceSeconds = deviceSeconds,
             blockedCategories = blockedCategories,
-            blockedPackages = blockedPackages
+            blockedPackages = blockedPackages,
+            globalCountedSeconds = globalCountedSeconds,
+            currentDeviceCountedSeconds = currentDeviceCountedSec,
+            byDeviceCountedSeconds = deviceCountedSeconds
         )
     }
 
@@ -299,8 +490,7 @@ object LimitEngine {
 
         // Downtime blocks non-exempt apps (if downtime is enabled)
         if (isInDowntime(config.downtime, dayOfWeek, minuteOfDay)) {
-            val exempt = category != null && config.downtime.exemptCategoryIds.contains(category.id)
-            if (!exempt) {
+            if (!isPackageExemptFromDowntime(config, packageName, selfPackageName)) {
                 return BlockDecision(
                     blocked = true,
                     reason = BlockReason.DOWNTIME,
@@ -308,7 +498,9 @@ object LimitEngine {
                     message = "È l'orario di riposo (${formatMinutesOfDay(config.downtime.startMinutes)}–${formatMinutesOfDay(config.downtime.endMinutes)}). Riprendiamo più tardi!",
                     packageName = packageName,
                     categoryId = category?.id,
-                    categoryName = category?.name
+                    categoryName = category?.name,
+                    downtimeStartMinutes = config.downtime.startMinutes,
+                    downtimeEndMinutes = config.downtime.endMinutes
                 )
             }
         }
@@ -318,10 +510,12 @@ object LimitEngine {
             return BlockDecision(blocked = false, packageName = packageName)
         }
 
+        val exemptFromGlobal = isPackageExemptFromGlobalLimit(config, packageName, selfPackageName)
+        val exemptFromDevice = isPackageExemptFromDeviceLimit(config, summary.currentDeviceId, packageName, selfPackageName)
         val warningThresholdSec = max(1, config.warningThresholdMinutes) * 60
 
         // 1. Global daily limit (sum across all devices)
-        if (summary.globalBlocked && summary.globalLimitSeconds != null) {
+        if (!exemptFromGlobal && summary.globalBlocked && summary.globalLimitSeconds != null) {
             return BlockDecision(
                 blocked = true,
                 reason = BlockReason.GLOBAL_LIMIT,
@@ -330,14 +524,14 @@ object LimitEngine {
                 packageName = packageName,
                 categoryId = category?.id,
                 categoryName = category?.name,
-                usedSeconds = summary.totalSeconds,
+                usedSeconds = summary.globalCountedSeconds,
                 limitSeconds = summary.globalLimitSeconds,
                 remainingSeconds = 0
             )
         }
 
         // 1b. Per-device daily limit (only blocks THIS device)
-        if (summary.currentDeviceBlocked && summary.currentDeviceLimitSeconds != null) {
+        if (!exemptFromDevice && summary.currentDeviceBlocked && summary.currentDeviceLimitSeconds != null) {
             return BlockDecision(
                 blocked = true,
                 reason = BlockReason.DEVICE_LIMIT,
@@ -346,7 +540,7 @@ object LimitEngine {
                 packageName = packageName,
                 categoryId = category?.id,
                 categoryName = category?.name,
-                usedSeconds = summary.currentDeviceUsedSeconds,
+                usedSeconds = summary.currentDeviceCountedSeconds,
                 limitSeconds = summary.currentDeviceLimitSeconds,
                 remainingSeconds = 0
             )
@@ -391,8 +585,8 @@ object LimitEngine {
         // Not blocked: compute tightest remaining & warning
         val catTotal = category?.let { summary.byCategory[it.id] }
         val candidates = listOfNotNull(
-            summary.globalRemainingSeconds,
-            summary.currentDeviceRemainingSeconds,
+            if (!exemptFromGlobal) summary.globalRemainingSeconds else null,
+            if (!exemptFromDevice) summary.currentDeviceRemainingSeconds else null,
             catTotal?.remainingSeconds,
             pkgTotal?.limitSeconds?.let { max(0, it - pkgTotal.usedSeconds) }
         )

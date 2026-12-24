@@ -5,12 +5,24 @@ import it.mereu.tempofamiglia.domain.AuthValidation
 import it.mereu.tempofamiglia.domain.BlockDecision
 import it.mereu.tempofamiglia.domain.BlockReason
 import it.mereu.tempofamiglia.domain.CategoryAssignmentSource
+import it.mereu.tempofamiglia.domain.CategoryRule
 import it.mereu.tempofamiglia.domain.ConfigMutations
+import it.mereu.tempofamiglia.domain.ControlsSection
 import it.mereu.tempofamiglia.domain.DeviceLimitMode
+import it.mereu.tempofamiglia.domain.DeviceLimitSource
+import it.mereu.tempofamiglia.domain.DeviceRole
+import it.mereu.tempofamiglia.domain.DeviceRolePolicy
 import it.mereu.tempofamiglia.domain.DowntimeRule
+import it.mereu.tempofamiglia.domain.FamilyConfig
 import it.mereu.tempofamiglia.domain.ForegroundEventResolver
+import it.mereu.tempofamiglia.domain.GroupRegistry
+import it.mereu.tempofamiglia.domain.GroupRegistryState
 import it.mereu.tempofamiglia.domain.LimitEngine
+import it.mereu.tempofamiglia.domain.LimitExemptions
+import it.mereu.tempofamiglia.domain.LimitSliderPolicy
+import it.mereu.tempofamiglia.domain.LimitValueKind
 import it.mereu.tempofamiglia.domain.MainNavState
+import it.mereu.tempofamiglia.domain.ManagedGroup
 import it.mereu.tempofamiglia.domain.OverlayAction
 import it.mereu.tempofamiglia.domain.OverlayStateMachine
 import it.mereu.tempofamiglia.domain.PermissionSnapshot
@@ -27,24 +39,62 @@ import it.mereu.tempofamiglia.domain.TransitionDirection
 import it.mereu.tempofamiglia.domain.UrlPolicy
 import it.mereu.tempofamiglia.domain.UsageAccumulator
 import it.mereu.tempofamiglia.domain.UsageDelta
+import it.mereu.tempofamiglia.domain.UsageMode
 import it.mereu.tempofamiglia.domain.UsageStatSnapshot
 import it.mereu.tempofamiglia.domain.WidgetFormatter
+import it.mereu.tempofamiglia.domain.WidgetSizeTier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.net.URI
+import javax.xml.parsers.DocumentBuilderFactory
 
 class LimitEngineTest {
 
     private val day = "2026-12-23"
     private val wednesday = 3
 
+    /**
+     * Configurazione di test con limiti numerici espliciti per esercitare il motore limiti
+     * (i seed di produzione v1.15 sono intenzionalmente tutti illimitati).
+     */
+    private fun testConfigWithLimits(nowMs: Long = 1000L, deviceId: String = "tablet"): FamilyConfig =
+        FamilyConfig(
+            childName = "Profilo",
+            avatarColorHex = "#1A73E8",
+            warningThresholdMinutes = 10,
+            globalDailyLimitMinutes = null,
+            categories = listOf(
+                CategoryRule(
+                    id = "giochi",
+                    name = "Giochi",
+                    icon = "games",
+                    colorHex = "#1A73E8",
+                    enabled = true,
+                    dailyLimitMinutes = 60,
+                    packages = listOf("com.epicgames.fortnite", "com.mojang.minecraftpe", "com.roblox.client")
+                ),
+                CategoryRule(
+                    id = "film",
+                    name = "Film",
+                    icon = "film",
+                    colorHex = "#E37400",
+                    enabled = true,
+                    dailyLimitMinutes = 180,
+                    packages = listOf("com.netflix.mediaclient", "com.amazon.avod.thirdpartyclient")
+                )
+            ),
+            updatedAtMs = nowMs,
+            updatedByDeviceId = deviceId
+        )
+
     @Test
     fun crossDeviceCategorySumBlocksAllAppsInCategory() {
-        val cfg = SeedDefaults.defaultConfig(nowMs = 1000L, deviceId = "tablet")
+        val cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
         // Remote totals from another device: Fortnite 35 min
         val remote = RemoteTotals(
             dayKey = day,
@@ -73,7 +123,7 @@ class LimitEngineTest {
 
     @Test
     fun extraTimeUnblocksCategoryAndDayChangeResets() {
-        var cfg = SeedDefaults.defaultConfig(nowMs = 1000L, deviceId = "tablet")
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
         val remote = RemoteTotals(
             dayKey = day,
             byPackageSeconds = mapOf("com.epicgames.fortnite" to 60 * 60),
@@ -97,7 +147,7 @@ class LimitEngineTest {
 
     @Test
     fun perDayLimitsAndUnlimitedCategory() {
-        var cfg = SeedDefaults.defaultConfig(nowMs = 1000L, deviceId = "tablet")
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
         val giochi = cfg.categories.first { it.id == "giochi" }.copy(
             perDayLimits = mapOf(6 to 120, 7 to null) // Sabato 2h, Domenica illimitato
         )
@@ -110,7 +160,7 @@ class LimitEngineTest {
 
     @Test
     fun appOverrideBlocksSingleAppEvenInsideCategory() {
-        var cfg = SeedDefaults.defaultConfig(nowMs = 1000L, deviceId = "tablet")
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
         cfg = ConfigMutations.setAppOverride(cfg, "com.roblox.client", 20, 2000L, "tablet")
         val deltas = listOf(UsageDelta("r1", day, "com.roblox.client", 20 * 60, 2000L, synced = false))
         val summary = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, null, deltas)
@@ -126,7 +176,7 @@ class LimitEngineTest {
 
     @Test
     fun globalLimitBlocksAllManagedCategories() {
-        var cfg = SeedDefaults.defaultConfig(nowMs = 1000L, deviceId = "tablet")
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
         cfg = ConfigMutations.updateGlobalLimit(cfg, 90, 2000L, "tablet")
         val deltas = listOf(
             UsageDelta("a", day, "com.epicgames.fortnite", 30 * 60, 2000L),
@@ -143,7 +193,7 @@ class LimitEngineTest {
 
     @Test
     fun downtimeOvernightAndExemptCategory() {
-        var cfg = SeedDefaults.defaultConfig(nowMs = 1000L, deviceId = "tablet")
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
         cfg = ConfigMutations.updateDowntime(
             cfg,
             DowntimeRule(
@@ -176,7 +226,7 @@ class LimitEngineTest {
 
     @Test
     fun singleCategoryAssignmentMovesAppCleanly() {
-        var cfg = SeedDefaults.defaultConfig(nowMs = 1000L, deviceId = "tablet")
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
         cfg = ConfigMutations.assignAppToCategory(cfg, "com.roblox.client", "film", 2000L, "tablet")
         assertFalse(cfg.categories.first { it.id == "giochi" }.packages.contains("com.roblox.client"))
         assertTrue(cfg.categories.first { it.id == "film" }.packages.contains("com.roblox.client"))
@@ -416,7 +466,7 @@ class LimitEngineTest {
     @Test
     fun defaultCategoryPrecedenceExemptionsDeleteDisableAndLegacyConfig() {
         // Config legacy (defaultCategoryId = null, exemptPackages = empty) -> app nuova senza categoria
-        var cfg = SeedDefaults.defaultConfig(nowMs = 1000L, deviceId = "tablet")
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
         assertNull(cfg.defaultCategoryId)
         assertEquals(CategoryAssignmentSource.NONE, LimitEngine.resolveCategoryStatus(cfg, "com.example.newgame").source)
         assertNull(LimitEngine.findCategoryForPackage(cfg, "com.example.newgame"))
@@ -568,14 +618,14 @@ class LimitEngineTest {
         assertEquals("TF-••••-••••-••••", AuthValidation.maskFamilyCode("TF-ABCD-EFGH-JKMN"))
 
         assertTrue(AuthValidation.mapAuthErrorMessage(401).contains("non valido"))
-        assertTrue(AuthValidation.mapAuthErrorMessage(410).contains("codice famiglia"))
+        assertTrue(AuthValidation.mapAuthErrorMessage(410).contains("codice gruppo"))
         assertTrue(AuthValidation.mapAuthErrorMessage(429).contains("Troppi tentativi"))
         assertTrue(AuthValidation.mapAuthErrorMessage(-1).contains("raggiungibile"))
     }
 
     @Test
     fun statsEngineAggregationsPruningAndWidgetFormatter() {
-        val cfg = SeedDefaults.defaultConfig(nowMs = 1000L, deviceId = "tablet").copy(
+        val cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet").copy(
             globalDailyLimitMinutes = 180,
             deviceDailyLimitMinutes = 120
         )
@@ -1067,5 +1117,1653 @@ class LimitEngineTest {
         assertTrue(ServerGuideInfo.LOCAL_MODE_NOTE.isNotBlank())
         assertTrue(ServerGuideInfo.LOCAL_MODE_NOTE.contains("locale"))
         assertTrue(ServerGuideInfo.LOCAL_MODE_NOTE.contains("sincronizzazione"))
+    }
+
+    @Test
+    fun deviceRolePolicyBehaviorAndWidgetInParentMode() {
+        // Fallback retrocompatibile per installazioni precedenti senza ruolo salvato
+        assertEquals(DeviceRole.CHILD, DeviceRole.fromStorageKey(null))
+        assertEquals(DeviceRole.CHILD, DeviceRole.fromStorageKey(""))
+        assertEquals(DeviceRole.CHILD, DeviceRole.fromStorageKey("child"))
+        assertEquals(DeviceRole.PARENT, DeviceRole.fromStorageKey("parent"))
+        assertEquals(DeviceRole.PARENT, DeviceRole.fromStorageKey("PARENT"))
+
+        // Servizio di monitoraggio: mai prima del primo avvio e mai in modalità genitore
+        assertFalse(DeviceRolePolicy.shouldRunMonitoringService(DeviceRole.CHILD, isFirstRunCompleted = false))
+        assertFalse(DeviceRolePolicy.shouldRunMonitoringService(DeviceRole.PARENT, isFirstRunCompleted = false))
+        assertFalse(DeviceRolePolicy.shouldRunMonitoringService(DeviceRole.PARENT, isFirstRunCompleted = true))
+        assertTrue(DeviceRolePolicy.shouldRunMonitoringService(DeviceRole.CHILD, isFirstRunCompleted = true))
+
+        // Regole di modalità
+        assertTrue(DeviceRolePolicy.allowsLocalMode(DeviceRole.CHILD))
+        assertFalse(DeviceRolePolicy.allowsLocalMode(DeviceRole.PARENT))
+        assertFalse(DeviceRolePolicy.requiresServer(DeviceRole.CHILD))
+        assertTrue(DeviceRolePolicy.requiresServer(DeviceRole.PARENT))
+        assertTrue(DeviceRolePolicy.showsPermissionsUi(DeviceRole.CHILD))
+        assertFalse(DeviceRolePolicy.showsPermissionsUi(DeviceRole.PARENT))
+        assertTrue(DeviceRolePolicy.shouldRecordUsage(DeviceRole.CHILD))
+        assertFalse(DeviceRolePolicy.shouldRecordUsage(DeviceRole.PARENT))
+        assertTrue(DeviceRolePolicy.shouldPushUsageDeltas(DeviceRole.CHILD))
+        assertFalse(DeviceRolePolicy.shouldPushUsageDeltas(DeviceRole.PARENT))
+        assertTrue(DeviceRolePolicy.shouldShowCurrentDeviceLimitCard(DeviceRole.CHILD))
+        assertFalse(DeviceRolePolicy.shouldShowCurrentDeviceLimitCard(DeviceRole.PARENT))
+
+        // Widget in modalità genitore: niente limite dispositivo locale, stato chiaro
+        val cfg = SeedDefaults.defaultConfig().copy(
+            globalDailyLimitMinutes = 120,
+            deviceDailyLimitMinutes = 60
+        )
+        val summary = LimitEngine.computeEffectiveTotals(
+            config = cfg,
+            dayKey = "2026-12-24",
+            dayOfWeek = 4,
+            remoteTotals = null,
+            unsyncedLocalDeltas = listOf(UsageDelta("p1", "2026-12-24", "com.epicgames.fortnite", 900, 1000L)),
+            localDeviceId = "parent-phone"
+        )
+        val parentUnpaired = WidgetFormatter.buildModel(
+            childName = "Figlio",
+            config = cfg,
+            summary = summary,
+            isFirstRunCompleted = true,
+            isPaired = false,
+            isOffline = false,
+            updatedTimeHm = "14:00",
+            deviceRole = DeviceRole.PARENT
+        )
+        assertEquals("Non collegato", parentUnpaired.statusLabel)
+        assertTrue(parentUnpaired.limitsSummary.contains("Totale"))
+        assertFalse(parentUnpaired.limitsSummary.contains("Dispositivo"))
+        assertTrue(parentUnpaired.footerText.contains("modalità genitore"))
+
+        val parentSynced = WidgetFormatter.buildModel(
+            childName = "Figlio",
+            config = cfg,
+            summary = summary,
+            isFirstRunCompleted = true,
+            isPaired = true,
+            isOffline = false,
+            updatedTimeHm = "14:05",
+            deviceRole = DeviceRole.PARENT
+        )
+        assertEquals("Sincronizzato", parentSynced.statusLabel)
+        assertTrue(parentSynced.footerText.contains("modalità genitore"))
+    }
+
+    @Test
+    fun genericTerminologyAndGroupNaming() {
+        assertEquals("Profilo", FamilyConfig().childName)
+        assertEquals("Profilo", SeedDefaults.defaultConfig().childName)
+        assertEquals("Profile", SeedDefaults.defaultConfig(useEnglishNames = true).childName)
+        val updated = ConfigMutations.updateProfile(
+            config = SeedDefaults.defaultConfig(),
+            childName = "   ",
+            avatarColorHex = "#1A73E8",
+            warningThresholdMinutes = 10,
+            nowMs = 1000L,
+            deviceId = "dev1"
+        )
+        assertEquals("Profilo", updated.childName)
+
+        // Etichette ruolo senza termini specifici di genere
+        for (role in DeviceRole.values()) {
+            val label = DeviceRolePolicy.roleLabel(role).lowercase()
+            assertFalse(label.contains("bambin"))
+            assertTrue(label.isNotBlank())
+        }
+
+        // Messaggi di errore con "codice gruppo" (non "codice famiglia")
+        for (code in listOf(400, 401, 410)) {
+            val msg = AuthValidation.mapAuthErrorMessage(code).lowercase()
+            assertTrue(msg.contains("codice gruppo"))
+            assertFalse(msg.contains("codice famiglia"))
+        }
+
+        // ServerGuideInfo senza riferimenti personali/bambin
+        assertFalse(ServerGuideInfo.CARD_TITLE.lowercase().contains("bambin"))
+        assertFalse(ServerGuideInfo.LOCAL_MODE_NOTE.lowercase().contains("bambin"))
+        assertTrue(ServerGuideInfo.BENEFITS.none { it.lowercase().contains("bambin") })
+    }
+
+    @Test
+    fun defaultSeedHasFourUnlimitedCategoriesWithVerifiedPackages() {
+        val itCats = SeedDefaults.defaultCategories(useEnglishNames = false)
+        assertEquals(4, itCats.size)
+        assertEquals(listOf("giochi", "intrattenimento", "social", "utility"), itCats.map { it.id })
+        assertEquals(listOf("Giochi", "Intrattenimento", "Social", "Utility"), itCats.map { it.name })
+        assertTrue(itCats.all { it.enabled })
+        assertTrue(itCats.all { it.dailyLimitMinutes == null })
+        assertTrue(itCats.all { it.perDayLimits.isEmpty() })
+
+        val enCats = SeedDefaults.defaultCategories(useEnglishNames = true)
+        assertEquals(listOf("Games", "Entertainment", "Social", "Utility"), enCats.map { it.name })
+        assertTrue(enCats.all { it.dailyLimitMinutes == null })
+
+        // Nessun pacchetto duplicato tra categorie
+        val allPkgs = itCats.flatMap { it.packages }
+        assertEquals(allPkgs.size, allPkgs.toSet().size)
+
+        // Pacchetti chiave verificati
+        val byId = itCats.associateBy { it.id }
+        assertTrue(byId["giochi"]!!.packages.containsAll(listOf("com.epicgames.fortnite", "com.mojang.minecraftpe", "com.roblox.client")))
+        assertTrue(byId["intrattenimento"]!!.packages.containsAll(listOf("com.google.android.youtube", "com.netflix.mediaclient", "com.amazon.avod.thirdpartyclient", "com.disney.disneyplus")))
+        assertTrue(byId["social"]!!.packages.containsAll(listOf("com.instagram.android", "com.facebook.katana", "com.instagram.barcelona", "com.zhiliaoapp.musically", "com.twitter.android")))
+        assertTrue(byId["utility"]!!.packages.containsAll(listOf("com.whatsapp", "com.android.settings", "com.google.android.calculator", "com.google.android.deskclock")))
+    }
+
+    @Test
+    fun legacyFilmMigrationOnlyForUnmodifiedSeed() {
+        // Vecchio seed esatto non modificato -> migra id/nome preservando limite utente (180)
+        val unmodified = testConfigWithLimits()
+        val migrated = SeedDefaults.migrateLegacyFilmCategory(unmodified, useEnglishNames = false)
+        assertEquals("intrattenimento", migrated.categories[1].id)
+        assertEquals("Intrattenimento", migrated.categories[1].name)
+        assertEquals(180, migrated.categories[1].dailyLimitMinutes)
+        assertEquals(unmodified.updatedAtMs, migrated.updatedAtMs)
+
+        // Se l'utente ha modificato il limite, il nome o le app -> NON toccare
+        val modifiedLimit = unmodified.copy(
+            categories = listOf(unmodified.categories[0], unmodified.categories[1].copy(dailyLimitMinutes = 90))
+        )
+        assertEquals("film", SeedDefaults.migrateLegacyFilmCategory(modifiedLimit).categories[1].id)
+
+        val modifiedName = unmodified.copy(
+            categories = listOf(unmodified.categories[0], unmodified.categories[1].copy(name = "Cinema"))
+        )
+        assertEquals("film", SeedDefaults.migrateLegacyFilmCategory(modifiedName).categories[1].id)
+
+        val modifiedPkgs = unmodified.copy(
+            categories = listOf(unmodified.categories[0], unmodified.categories[1].copy(packages = listOf("com.netflix.mediaclient")))
+        )
+        assertEquals("film", SeedDefaults.migrateLegacyFilmCategory(modifiedPkgs).categories[1].id)
+
+        // Se film è defaultCategoryId o esente dal riposo -> NON toccare
+        val usedAsDefault = unmodified.copy(defaultCategoryId = "film")
+        assertEquals("film", SeedDefaults.migrateLegacyFilmCategory(usedAsDefault).categories[1].id)
+        val usedAsExempt = unmodified.copy(downtime = DowntimeRule(exemptCategoryIds = setOf("film")))
+        assertEquals("film", SeedDefaults.migrateLegacyFilmCategory(usedAsExempt).categories[1].id)
+    }
+
+    @Test
+    fun usageModeSelfVsMinorAndOptionalPin() {
+        assertEquals(UsageMode.MINOR, UsageMode.fromStorageKey(null))
+        assertEquals(UsageMode.MINOR, UsageMode.fromStorageKey("minor"))
+        assertEquals(UsageMode.SELF, UsageMode.fromStorageKey("self"))
+        assertEquals(UsageMode.SELF, UsageMode.fromStorageKey("SELF"))
+
+        assertTrue(DeviceRolePolicy.isPinOptional(UsageMode.SELF))
+        assertFalse(DeviceRolePolicy.isPinOptional(UsageMode.MINOR))
+
+        // Onboarding: SELF può completare senza PIN; MINOR richiede PIN
+        assertTrue(DeviceRolePolicy.requiresOnboarding(isFirstRunCompleted = false, usageMode = UsageMode.SELF, hasPin = false))
+        assertFalse(DeviceRolePolicy.requiresOnboarding(isFirstRunCompleted = true, usageMode = UsageMode.SELF, hasPin = false))
+        assertFalse(DeviceRolePolicy.requiresOnboarding(isFirstRunCompleted = true, usageMode = UsageMode.SELF, hasPin = true))
+        assertTrue(DeviceRolePolicy.requiresOnboarding(isFirstRunCompleted = true, usageMode = UsageMode.MINOR, hasPin = false))
+        assertFalse(DeviceRolePolicy.requiresOnboarding(isFirstRunCompleted = true, usageMode = UsageMode.MINOR, hasPin = true))
+
+        assertTrue(DeviceRolePolicy.canManageMultipleGroups(DeviceRole.PARENT))
+        assertFalse(DeviceRolePolicy.canManageMultipleGroups(DeviceRole.CHILD))
+    }
+
+    @Test
+    fun multiGroupRegistryAddSwitchRenameRemoveAndControlledLimit() {
+        var state = GroupRegistryState()
+        val g1 = ManagedGroup("g1", "I miei dispositivi", "https://tempo.esempio.it", "fam1", "dev1", "tok1", "code1")
+        val g2 = ManagedGroup("g2", "Dispositivi di mio figlio", "https://tempo.esempio.it", "fam2", "dev1", "tok2", "code2")
+
+        state = GroupRegistry.addOrUpdateGroup(state, g1)
+        state = GroupRegistry.addOrUpdateGroup(state, g2)
+        assertEquals(2, state.groups.size)
+        assertEquals("g2", state.activeGroupId)
+
+        // Chooser mostrato solo in modalità PARENT con 2+ gruppi e non ancora chiuso nella sessione
+        assertTrue(GroupRegistry.shouldShowGroupChooserOnLaunch(DeviceRole.PARENT, state.groups.size, dismissedInSession = false))
+        assertFalse(GroupRegistry.shouldShowGroupChooserOnLaunch(DeviceRole.PARENT, state.groups.size, dismissedInSession = true))
+        assertFalse(GroupRegistry.shouldShowGroupChooserOnLaunch(DeviceRole.PARENT, 1, dismissedInSession = false))
+        assertFalse(GroupRegistry.shouldShowGroupChooserOnLaunch(DeviceRole.CHILD, state.groups.size, dismissedInSession = false))
+
+        // Deduplica su (serverUrl, familyId) preserva token
+        val g1Dup = ManagedGroup("g1_new", "Personale", "https://tempo.esempio.it/", "fam1", "dev1", encryptedToken = "")
+        state = GroupRegistry.addOrUpdateGroup(state, g1Dup, setActive = false)
+        assertEquals(2, state.groups.size)
+        assertEquals("tok1", state.groups.first { it.id == "g1" }.encryptedToken)
+        assertEquals("Personale", state.groups.first { it.id == "g1" }.label)
+
+        // Switch e rinomina senza perdere l'altro gruppo
+        state = GroupRegistry.switchActiveGroup(state, "g1")
+        assertEquals("g1", state.activeGroupId)
+        state = GroupRegistry.renameGroup(state, "g2", "Tablet e telefono")
+        assertEquals("Tablet e telefono", state.groups.first { it.id == "g2" }.label)
+        assertEquals(2, state.groups.size)
+
+        // Vincolo: dispositivo controllato mantiene solo il gruppo attivo
+        val controlled = GroupRegistry.enforceSingleGroupForControlled(state, DeviceRole.CHILD)
+        assertEquals(1, controlled.groups.size)
+        assertEquals("g1", controlled.activeGroupId)
+
+        // Rimozione gruppo attivo passa al successivo
+        state = GroupRegistry.removeGroup(state, "g1")
+        assertEquals(1, state.groups.size)
+        assertEquals("g2", state.activeGroupId)
+        state = GroupRegistry.removeGroup(state, "g2")
+        assertTrue(state.groups.isEmpty())
+        assertNull(state.activeGroupId)
+    }
+
+    @Test
+    fun defaultSeedFiltersOnlyInstalledPackagesWithoutGhosts() {
+        val installed = setOf("com.google.android.youtube", "com.whatsapp", "com.example.other")
+        val cats = SeedDefaults.defaultCategories(useEnglishNames = false, installedPackages = installed)
+        assertEquals(4, cats.size)
+        assertTrue(cats.all { it.enabled && it.dailyLimitMinutes == null })
+        val byId = cats.associateBy { it.id }
+        assertTrue(byId["giochi"]!!.packages.isEmpty())
+        assertTrue(byId["social"]!!.packages.isEmpty())
+        assertEquals(listOf("com.google.android.youtube"), byId["intrattenimento"]!!.packages)
+        assertEquals(listOf("com.whatsapp"), byId["utility"]!!.packages)
+
+        val emptyCfg = SeedDefaults.defaultConfig(
+            nowMs = 1000L,
+            deviceId = "dev1",
+            installedPackages = emptySet()
+        )
+        assertEquals(4, emptyCfg.categories.size)
+        assertTrue(emptyCfg.categories.all { it.packages.isEmpty() })
+    }
+
+    @Test
+    fun newlyInstalledKnownAppFollowsDefaultCategoryAndSuggestsWithoutOverridingManual() {
+        var cfg = SeedDefaults.defaultConfig(
+            nowMs = 1000L,
+            deviceId = "dev1",
+            installedPackages = emptySet()
+        ).copy(defaultCategoryId = "intrattenimento")
+
+        val tiktok = "com.zhiliaoapp.musically"
+        val resolved = LimitEngine.resolveCategoryStatus(cfg, tiktok)
+        assertEquals(CategoryAssignmentSource.DEFAULT, resolved.source)
+        assertEquals("intrattenimento", resolved.category?.id)
+
+        val suggested = SeedDefaults.suggestedSeedCategory(cfg, tiktok)
+        assertEquals("social", suggested?.id)
+
+        // Scelta manuale verso un'altra categoria -> nessun suggerimento
+        val manualCfg = ConfigMutations.setAppAssignment(cfg, tiktok, AppAssignmentMode.Category("giochi"), 2000L, "dev1")
+        assertNull(SeedDefaults.suggestedSeedCategory(manualCfg, tiktok))
+
+        // Esenzione esplicita -> nessun suggerimento
+        val exemptCfg = ConfigMutations.setAppAssignment(cfg, tiktok, AppAssignmentMode.Exempt, 2000L, "dev1")
+        assertNull(SeedDefaults.suggestedSeedCategory(exemptCfg, tiktok))
+
+        // Suggerimento ignorato -> nessun suggerimento
+        assertNull(SeedDefaults.suggestedSeedCategory(cfg, tiktok, dismissedPackages = setOf(tiktok)))
+
+        // Se la categoria seed viene eliminata -> nessun suggerimento
+        val deletedSocialCfg = ConfigMutations.deleteCategory(cfg, "social", 2000L, "dev1")
+        assertNull(SeedDefaults.suggestedSeedCategory(deletedSocialCfg, tiktok))
+    }
+
+    @Test
+    fun removeAppAssignmentResetsInstalledAppAndDeletesUninstalledManualPackage() {
+        val installed = setOf("com.instagram.android", "com.whatsapp")
+        var cfg = SeedDefaults.defaultConfig(
+            nowMs = 1000L,
+            deviceId = "dev1",
+            installedPackages = installed
+        ).copy(defaultCategoryId = "utility")
+
+        // App installata in social + override
+        cfg = ConfigMutations.setAppAssignment(cfg, "com.instagram.android", AppAssignmentMode.Category("social"), 2000L, "dev1")
+        cfg = ConfigMutations.setAppOverride(cfg, "com.instagram.android", 20, 2001L, "dev1")
+        assertTrue(SeedDefaults.isExplicitlyConfiguredPackage(cfg, "com.instagram.android"))
+
+        cfg = ConfigMutations.removeAppAssignment(cfg, "com.instagram.android", clearOverride = true, nowMs = 3000L, deviceId = "dev1")
+        assertFalse(SeedDefaults.isExplicitlyConfiguredPackage(cfg, "com.instagram.android"))
+        assertNull(cfg.appOverrides["com.instagram.android"])
+        assertEquals(CategoryAssignmentSource.DEFAULT, LimitEngine.resolveCategoryStatus(cfg, "com.instagram.android").source)
+
+        // App esente -> rimossa da exemptPackages
+        cfg = ConfigMutations.setAppAssignment(cfg, "com.whatsapp", AppAssignmentMode.Exempt, 4000L, "dev1")
+        assertTrue(cfg.exemptPackages.contains("com.whatsapp"))
+        cfg = ConfigMutations.removeAppAssignment(cfg, "com.whatsapp", nowMs = 5000L, deviceId = "dev1")
+        assertFalse(cfg.exemptPackages.contains("com.whatsapp"))
+
+        // Package manuale non installato -> eliminabile del tutto
+        val manualGhost = "com.manual.ghost"
+        cfg = ConfigMutations.setAppAssignment(cfg, manualGhost, AppAssignmentMode.Category("giochi"), 6000L, "dev1")
+        cfg = ConfigMutations.setAppOverride(cfg, manualGhost, 30, 6001L, "dev1")
+        assertEquals(listOf(manualGhost), SeedDefaults.uninstalledConfiguredPackages(cfg, installed))
+
+        cfg = ConfigMutations.removeAppAssignment(cfg, manualGhost, clearOverride = true, nowMs = 7000L, deviceId = "dev1")
+        assertTrue(SeedDefaults.uninstalledConfiguredPackages(cfg, installed).isEmpty())
+
+        // No-op su package non configurato
+        val beforeNoOp = cfg.updatedAtMs
+        cfg = ConfigMutations.removeAppAssignment(cfg, "com.not.configured", nowMs = 9999L, deviceId = "dev1")
+        assertEquals(beforeNoOp, cfg.updatedAtMs)
+    }
+
+    @Test
+    fun ghostSeedMigrationCleansOnlyUnmodifiedUninstalledSeedEntries() {
+        val fullSeed = SeedDefaults.defaultConfig(nowMs = 1000L, deviceId = "dev1")
+        val withCustom = fullSeed
+            .let { ConfigMutations.setAppAssignment(it, "com.example.manual", AppAssignmentMode.Category("social"), 1100L, "dev1") }
+            // TikTok spostato manualmente in giochi
+            .let { ConfigMutations.setAppAssignment(it, "com.zhiliaoapp.musically", AppAssignmentMode.Category("giochi"), 1200L, "dev1") }
+            // Netflix con override utente
+            .let { ConfigMutations.setAppOverride(it, "com.netflix.mediaclient", 45, 1300L, "dev1") }
+
+        val installed = setOf("com.whatsapp", "com.google.android.youtube")
+        val usedOnOtherDevice = setOf("com.roblox.client")
+
+        val cleaned = SeedDefaults.cleanupGhostSeedPackages(
+            config = withCustom,
+            installedPackages = installed,
+            knownUsedPackages = usedOnOtherDevice,
+            nowMs = 5000L,
+            deviceId = "dev1"
+        )
+        assertTrue(cleaned.updatedAtMs >= 5000L)
+        val byId = cleaned.categories.associateBy { it.id }
+
+        // Rimossi seed fantasma non installati e non modificati
+        assertFalse(byId["social"]!!.packages.contains("com.facebook.katana"))
+        assertFalse(byId["social"]!!.packages.contains("com.instagram.android"))
+        assertFalse(byId["giochi"]!!.packages.contains("com.epicgames.fortnite"))
+        assertFalse(byId["intrattenimento"]!!.packages.contains("com.disney.disneyplus"))
+
+        // Mantenuti installati, manuali, spostati, con override o usati altrove
+        assertTrue(byId["utility"]!!.packages.contains("com.whatsapp"))
+        assertTrue(byId["intrattenimento"]!!.packages.contains("com.google.android.youtube"))
+        assertTrue(byId["social"]!!.packages.contains("com.example.manual"))
+        assertTrue(byId["giochi"]!!.packages.contains("com.zhiliaoapp.musically"))
+        assertTrue(byId["intrattenimento"]!!.packages.contains("com.netflix.mediaclient"))
+        assertTrue(byId["giochi"]!!.packages.contains("com.roblox.client"))
+
+        // Idempotenza: seconda esecuzione non modifica nulla
+        val secondRun = SeedDefaults.cleanupGhostSeedPackages(
+            config = cleaned,
+            installedPackages = installed,
+            knownUsedPackages = usedOnOtherDevice,
+            nowMs = 9000L,
+            deviceId = "dev1"
+        )
+        assertEquals(cleaned.updatedAtMs, secondRun.updatedAtMs)
+        assertEquals(cleaned, secondRun)
+
+        // Guard di sicurezza: con installedPackages vuoto, nessuna rimozione
+        assertEquals(
+            withCustom,
+            SeedDefaults.cleanupGhostSeedPackages(withCustom, installedPackages = emptySet(), nowMs = 9999L, deviceId = "dev1")
+        )
+
+        // Compatibilità legacy film: rimuove LEGACY_FILM_PACKAGES non installati/usati
+        val legacy = testConfigWithLimits(nowMs = 1000L, deviceId = "dev1")
+        val legacyCleaned = SeedDefaults.cleanupGhostSeedPackages(
+            config = legacy,
+            installedPackages = setOf("com.netflix.mediaclient"),
+            knownUsedPackages = emptySet(),
+            nowMs = 2000L,
+            deviceId = "dev1"
+        )
+        val filmCat = legacyCleaned.categories.first { it.id == "film" }
+        assertEquals(listOf("com.netflix.mediaclient"), filmCat.packages)
+    }
+
+    @Test
+    fun stringsXmlItalianAndEnglishAreCompleteAndConsistent() {
+        val candidates = listOf(
+            File("app/src/main/res"),
+            File("android/app/src/main/res")
+        )
+        val resDir = candidates.firstOrNull { it.isDirectory }
+            ?: throw AssertionError("Cartella res non trovata")
+        val itFile = File(resDir, "values/strings.xml")
+        val enFile = File(resDir, "values-en/strings.xml")
+        assertTrue(itFile.isFile)
+        assertTrue(enFile.isFile)
+
+        val placeholderRegex = Regex("%\\d+\\$[sd]")
+
+        fun parseRes(file: File): Pair<Map<String, String>, Map<String, Map<String, String>>> {
+            val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
+            doc.documentElement.normalize()
+            val strings = linkedMapOf<String, String>()
+            val stringNodes = doc.getElementsByTagName("string")
+            for (i in 0 until stringNodes.length) {
+                val el = stringNodes.item(i)
+                val name = el.attributes.getNamedItem("name").nodeValue
+                strings[name] = el.textContent ?: ""
+            }
+            val plurals = linkedMapOf<String, Map<String, String>>()
+            val pluralNodes = doc.getElementsByTagName("plurals")
+            for (i in 0 until pluralNodes.length) {
+                val p = pluralNodes.item(i)
+                val name = p.attributes.getNamedItem("name").nodeValue
+                val items = linkedMapOf<String, String>()
+                val children = p.childNodes
+                for (j in 0 until children.length) {
+                    val c = children.item(j)
+                    if (c.nodeName == "item") {
+                        val qty = c.attributes.getNamedItem("quantity").nodeValue
+                        items[qty] = c.textContent ?: ""
+                    }
+                }
+                plurals[name] = items
+            }
+            return strings to plurals
+        }
+
+        val (itStrings, itPlurals) = parseRes(itFile)
+        val (enStrings, enPlurals) = parseRes(enFile)
+
+        assertTrue(itStrings.size > 150)
+        assertEquals(itStrings.keys, enStrings.keys)
+        assertEquals(itPlurals.keys, enPlurals.keys)
+
+        for ((k, itVal) in itStrings) {
+            val enVal = enStrings[k]!!
+            assertTrue(itVal.isNotBlank())
+            assertTrue(enVal.isNotBlank())
+            assertFalse(itVal.lowercase().contains("bambin"))
+            assertEquals(
+                placeholderRegex.findAll(itVal).map { it.value }.toSet(),
+                placeholderRegex.findAll(enVal).map { it.value }.toSet()
+            )
+        }
+
+        for ((k, itMap) in itPlurals) {
+            val enMap = enPlurals[k]!!
+            assertEquals(itMap.keys, enMap.keys)
+            for ((qty, itVal) in itMap) {
+                val enVal = enMap[qty]!!
+                assertTrue(itVal.isNotBlank())
+                assertTrue(enVal.isNotBlank())
+                assertEquals(
+                    placeholderRegex.findAll(itVal).map { it.value }.toSet(),
+                    placeholderRegex.findAll(enVal).map { it.value }.toSet()
+                )
+            }
+        }
+    }
+
+    @Test
+    fun deviceLimitResolutionEffectiveValueAndProvenance() {
+        // 1) GENERAL_UNLIMITED: né limite dispositivo né limite globale
+        var cfg = SeedDefaults.defaultConfig(nowMs = 1000L, deviceId = "tablet")
+        val rUnlim = LimitEngine.resolveDeviceLimit(cfg, "tablet", day, wednesday)
+        assertEquals(DeviceLimitSource.GENERAL_UNLIMITED, rUnlim.source)
+        assertNull(rUnlim.effectiveDeviceMinutes)
+        assertNull(rUnlim.baseDeviceMinutes)
+        assertNull(rUnlim.effectiveGlobalMinutes)
+        assertEquals(0, rUnlim.extraDeviceMinutes)
+        assertEquals(LimitEngine.effectiveDeviceLimitMinutes(cfg, "tablet", day, wednesday), rUnlim.effectiveDeviceMinutes)
+
+        // 2) GENERAL_GLOBAL_FALLBACK: solo limite giornaliero totale impostato
+        cfg = ConfigMutations.updateGlobalLimit(cfg, 180, 1100L, "tablet")
+        val rGlobal = LimitEngine.resolveDeviceLimit(cfg, "tablet", day, wednesday)
+        assertEquals(DeviceLimitSource.GENERAL_GLOBAL_FALLBACK, rGlobal.source)
+        assertNull(rGlobal.effectiveDeviceMinutes)
+        assertNull(rGlobal.baseDeviceMinutes)
+        assertEquals(180, rGlobal.effectiveGlobalMinutes)
+        assertEquals(LimitEngine.effectiveDeviceLimitMinutes(cfg, "tablet", day, wednesday), rGlobal.effectiveDeviceMinutes)
+
+        // 3) GENERAL_DEVICE_DEFAULT e GENERAL_DEVICE_PER_DAY
+        cfg = ConfigMutations.updateDeviceDefaultLimit(cfg, 90, mapOf(6 to 120), 1200L, "tablet")
+        val rDefault = LimitEngine.resolveDeviceLimit(cfg, "tablet", day, wednesday)
+        assertEquals(DeviceLimitSource.GENERAL_DEVICE_DEFAULT, rDefault.source)
+        assertEquals(90, rDefault.baseDeviceMinutes)
+        assertEquals(90, rDefault.effectiveDeviceMinutes)
+        assertEquals(180, rDefault.effectiveGlobalMinutes)
+        assertEquals(LimitEngine.effectiveDeviceLimitMinutes(cfg, "tablet", day, wednesday), rDefault.effectiveDeviceMinutes)
+
+        val rPerDay = LimitEngine.resolveDeviceLimit(cfg, "tablet", day, 6)
+        assertEquals(DeviceLimitSource.GENERAL_DEVICE_PER_DAY, rPerDay.source)
+        assertEquals(120, rPerDay.baseDeviceMinutes)
+        assertEquals(120, rPerDay.effectiveDeviceMinutes)
+        assertEquals(LimitEngine.effectiveDeviceLimitMinutes(cfg, "tablet", day, 6), rPerDay.effectiveDeviceMinutes)
+
+        // 4) Extra tempo giornaliero concesso al dispositivo si riflette sul valore effettivo
+        cfg = ConfigMutations.grantDeviceExtraTime(cfg, day, "tablet", 15, 1300L, "tablet")
+        val rWithExtra = LimitEngine.resolveDeviceLimit(cfg, "tablet", day, wednesday)
+        assertEquals(DeviceLimitSource.GENERAL_DEVICE_DEFAULT, rWithExtra.source)
+        assertEquals(90, rWithExtra.baseDeviceMinutes)
+        assertEquals(15, rWithExtra.extraDeviceMinutes)
+        assertEquals(105, rWithExtra.effectiveDeviceMinutes)
+        assertEquals(LimitEngine.effectiveDeviceLimitMinutes(cfg, "tablet", day, wednesday), rWithExtra.effectiveDeviceMinutes)
+
+        // 5) CUSTOM_DEVICE
+        cfg = ConfigMutations.setDeviceLimitOverride(cfg, "phone", DeviceLimitMode.Minutes(45), 1400L, "tablet")
+        cfg = ConfigMutations.grantDeviceExtraTime(cfg, day, "phone", 10, 1450L, "tablet")
+        val rCustom = LimitEngine.resolveDeviceLimit(cfg, "phone", day, wednesday)
+        assertEquals(DeviceLimitSource.CUSTOM_DEVICE, rCustom.source)
+        assertEquals(45, rCustom.baseDeviceMinutes)
+        assertEquals(10, rCustom.extraDeviceMinutes)
+        assertEquals(55, rCustom.effectiveDeviceMinutes)
+        assertEquals(180, rCustom.effectiveGlobalMinutes)
+        assertEquals(LimitEngine.effectiveDeviceLimitMinutes(cfg, "phone", day, wednesday), rCustom.effectiveDeviceMinutes)
+
+        // 6) UNLIMITED_DEVICE
+        cfg = ConfigMutations.setDeviceLimitOverride(cfg, "studio", DeviceLimitMode.Unlimited, 1500L, "tablet")
+        val rDevUnlim = LimitEngine.resolveDeviceLimit(cfg, "studio", day, wednesday)
+        assertEquals(DeviceLimitSource.UNLIMITED_DEVICE, rDevUnlim.source)
+        assertNull(rDevUnlim.baseDeviceMinutes)
+        assertNull(rDevUnlim.effectiveDeviceMinutes)
+        assertEquals(180, rDevUnlim.effectiveGlobalMinutes)
+        assertEquals(LimitEngine.effectiveDeviceLimitMinutes(cfg, "studio", day, wednesday), rDevUnlim.effectiveDeviceMinutes)
+
+        // 7) Anteprima nel modale (mode esplicito) senza mutare config
+        val snapshotBefore = cfg
+        val previewCustom = LimitEngine.resolveDeviceLimit(cfg, "tablet", DeviceLimitMode.Minutes(60), day, wednesday)
+        assertEquals(DeviceLimitSource.CUSTOM_DEVICE, previewCustom.source)
+        assertEquals(60, previewCustom.baseDeviceMinutes)
+        assertEquals(15, previewCustom.extraDeviceMinutes)
+        assertEquals(75, previewCustom.effectiveDeviceMinutes)
+
+        val previewUnlimited = LimitEngine.resolveDeviceLimit(cfg, "tablet", DeviceLimitMode.Unlimited, day, wednesday)
+        assertEquals(DeviceLimitSource.UNLIMITED_DEVICE, previewUnlimited.source)
+        assertNull(previewUnlimited.effectiveDeviceMinutes)
+        assertEquals(snapshotBefore, cfg)
+    }
+
+    @Test
+    fun deviceLimitModalStringsAreExplicitAndDistinctItEn() {
+        val candidates = listOf(
+            File("app/src/main/res"),
+            File("android/app/src/main/res")
+        )
+        val resDir = candidates.firstOrNull { it.isDirectory }
+            ?: throw AssertionError("Cartella res non trovata")
+
+        fun parseStrings(file: File): Map<String, String> {
+            val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
+            doc.documentElement.normalize()
+            val out = linkedMapOf<String, String>()
+            val nodes = doc.getElementsByTagName("string")
+            for (i in 0 until nodes.length) {
+                val el = nodes.item(i)
+                out[el.attributes.getNamedItem("name").nodeValue] = el.textContent ?: ""
+            }
+            return out
+        }
+
+        val itMap = parseStrings(File(resDir, "values/strings.xml"))
+        val enMap = parseStrings(File(resDir, "values-en/strings.xml"))
+
+        // Etichette esatte delle 3 opzioni
+        val itOpts = listOf(
+            itMap["controls_device_limit_opt_general"]!!,
+            itMap["controls_device_limit_opt_custom"]!!,
+            itMap["controls_device_limit_opt_unlimited"]!!
+        )
+        assertEquals("Usa il limite generale", itOpts[0])
+        assertEquals("Limite personalizzato per questo dispositivo", itOpts[1])
+        assertEquals("Illimitato su questo dispositivo", itOpts[2])
+        assertEquals(3, itOpts.toSet().size)
+
+        val enOpts = listOf(
+            enMap["controls_device_limit_opt_general"]!!,
+            enMap["controls_device_limit_opt_custom"]!!,
+            enMap["controls_device_limit_opt_unlimited"]!!
+        )
+        assertEquals("Use general limit", enOpts[0])
+        assertEquals("Custom limit for this device", enOpts[1])
+        assertEquals("Unlimited on this device", enOpts[2])
+        assertEquals(3, enOpts.toSet().size)
+
+        // Nessuna etichetta ambigua ("Predefinito" / "Limitato" / "Default" / "Limited")
+        val ambiguous = setOf("predefinito", "limitato", "default", "limited")
+        assertTrue(itOpts.none { it.trim().lowercase() in ambiguous })
+        assertTrue(enOpts.none { it.trim().lowercase() in ambiguous })
+
+        // Presenza e non-vuotezza di tutte le stringhe di ereditarietà, valore effettivo, provenienza, note e badge/righe
+        val requiredKeys = listOf(
+            "controls_device_default_title",
+            "controls_device_limit_opt_general",
+            "controls_device_limit_follow_val",
+            "controls_device_limit_follow_per_day",
+            "controls_device_limit_follow_global",
+            "controls_device_limit_follow_unlim",
+            "controls_device_limit_opt_custom",
+            "controls_device_limit_custom_desc",
+            "controls_device_limit_opt_unlimited",
+            "controls_device_limit_unlim_desc",
+            "controls_device_limit_effective_header",
+            "controls_device_limit_effective_value_per_day",
+            "controls_device_limit_effective_unlimited",
+            "controls_device_limit_effective_global_only",
+            "controls_device_limit_source_general_default",
+            "controls_device_limit_source_general_per_day",
+            "controls_device_limit_source_global_fallback",
+            "controls_device_limit_source_general_unlimited",
+            "controls_device_limit_source_custom",
+            "controls_device_limit_source_unlimited",
+            "controls_device_limit_extra_note",
+            "controls_device_limit_global_note",
+            "controls_device_row_badge_general",
+            "controls_device_row_badge_custom",
+            "controls_device_row_badge_unlimited",
+            "controls_device_row_source_general",
+            "controls_device_row_source_general_day",
+            "controls_device_row_source_global",
+            "controls_device_row_source_general_unlim",
+            "controls_device_row_source_custom",
+            "controls_device_row_source_unlimited"
+        )
+        for (key in requiredKeys) {
+            assertTrue(itMap[key]?.isNotBlank() == true)
+            assertTrue(enMap[key]?.isNotBlank() == true)
+        }
+    }
+
+    @Test
+    fun limitSliderPolicyBoundariesStepsAndZeroBlocked() {
+        // Confini di normalizzazione e classificazione
+        assertEquals(0, LimitSliderPolicy.SLIDER_STOPS_MINUTES.first())
+        assertEquals(1440, LimitSliderPolicy.SLIDER_STOPS_MINUTES.last())
+        assertEquals(69, LimitSliderPolicy.SLIDER_STOPS_MINUTES.size)
+        assertTrue(LimitSliderPolicy.SLIDER_STOPS_MINUTES.zipWithNext().all { (a, b) -> a < b })
+
+        assertEquals(0, LimitSliderPolicy.normalizeStoredLimit(0))
+        assertEquals(0, LimitSliderPolicy.normalizeStoredLimit(-10))
+        assertNull(LimitSliderPolicy.normalizeStoredLimit(1440))
+        assertNull(LimitSliderPolicy.normalizeStoredLimit(2000))
+        assertNull(LimitSliderPolicy.normalizeStoredLimit(null))
+        assertEquals(90, LimitSliderPolicy.normalizeStoredLimit(90))
+
+        assertEquals(LimitValueKind.BLOCKED, LimitSliderPolicy.classify(0))
+        assertEquals(LimitValueKind.UNLIMITED, LimitSliderPolicy.classify(null))
+        assertEquals(LimitValueKind.UNLIMITED, LimitSliderPolicy.classify(1440))
+        assertEquals(LimitValueKind.TIMED, LimitSliderPolicy.classify(1))
+        assertEquals(LimitValueKind.TIMED, LimitSliderPolicy.classify(1439))
+
+        // Mapping stop index: valori piccoli > 0 non diventano 0 (Bloccato), 1435 non diventa 24h (Illimitato)
+        val lastIdx = LimitSliderPolicy.SLIDER_STOPS_MINUTES.lastIndex
+        assertEquals(0, LimitSliderPolicy.limitToStopIndex(0))
+        assertEquals(lastIdx, LimitSliderPolicy.limitToStopIndex(null))
+        assertEquals(lastIdx, LimitSliderPolicy.limitToStopIndex(1440))
+        assertTrue(LimitSliderPolicy.limitToStopIndex(2) in 1 until lastIdx)
+        assertTrue(LimitSliderPolicy.limitToStopIndex(1435) in 1 until lastIdx)
+        assertEquals(0, LimitSliderPolicy.stopIndexToLimit(0))
+        assertNull(LimitSliderPolicy.stopIndexToLimit(lastIdx))
+        assertEquals(60, LimitSliderPolicy.stopIndexToLimit(LimitSliderPolicy.limitToStopIndex(60)))
+
+        // stepDown / stepUp attraverso tutti i confini
+        assertEquals(0, LimitSliderPolicy.stepDown(0))
+        assertEquals(0, LimitSliderPolicy.stepDown(5))
+        assertEquals(5, LimitSliderPolicy.stepUp(0))
+        assertEquals(60, LimitSliderPolicy.stepDown(75))
+        assertEquals(75, LimitSliderPolicy.stepUp(60))
+        assertEquals(360, LimitSliderPolicy.stepDown(390))
+        assertEquals(390, LimitSliderPolicy.stepUp(360))
+        assertNull(LimitSliderPolicy.stepUp(1410))
+        assertNull(LimitSliderPolicy.stepUp(null))
+        assertEquals(1410, LimitSliderPolicy.stepDown(null))
+
+        // 0 minuti blocca immediatamente su totale, dispositivo, categoria e app override
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
+        cfg = ConfigMutations.updateGlobalLimit(cfg, 0, 1100L, "tablet")
+        val globalZero = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, null, emptyList(), "tablet")
+        assertEquals(0, globalZero.globalLimitSeconds)
+        assertTrue(globalZero.globalBlocked)
+        assertEquals(
+            BlockReason.GLOBAL_LIMIT,
+            LimitEngine.evaluatePackage("com.epicgames.fortnite", cfg, globalZero, wednesday, 12 * 60).reason
+        )
+
+        // Tempo extra +15m sblocca oggi anche da 0m
+        cfg = ConfigMutations.grantExtraTime(cfg, day, null, 15, 1200L, "tablet")
+        val globalExtra = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, null, emptyList(), "tablet")
+        assertEquals(15 * 60, globalExtra.globalLimitSeconds)
+        assertFalse(globalExtra.globalBlocked)
+
+        // 1440m passato alle mutazioni equivale a null (Illimitato)
+        cfg = ConfigMutations.updateGlobalLimit(cfg, 1440, 1300L, "tablet")
+        assertNull(cfg.globalDailyLimitMinutes)
+
+        // Dispositivo 0m blocca subito
+        cfg = ConfigMutations.setDeviceLimitOverride(cfg, "tablet", DeviceLimitMode.Minutes(0), 1400L, "tablet")
+        val devZero = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, null, emptyList(), "tablet")
+        assertTrue(devZero.currentDeviceBlocked)
+        assertEquals(
+            BlockReason.DEVICE_LIMIT,
+            LimitEngine.evaluatePackage("com.netflix.mediaclient", cfg, devZero, wednesday, 12 * 60).reason
+        )
+
+        // Dispositivo 1440m -> Illimitato (null in map, chiave presente)
+        cfg = ConfigMutations.setDeviceLimitOverride(cfg, "tablet", DeviceLimitMode.Minutes(1440), 1450L, "tablet")
+        assertTrue(cfg.deviceLimitOverrides.containsKey("tablet"))
+        assertNull(cfg.deviceLimitOverrides["tablet"])
+        assertEquals(DeviceLimitSource.UNLIMITED_DEVICE, LimitEngine.resolveDeviceLimit(cfg, "tablet", day, wednesday).source)
+
+        // App override 0m blocca la singola app, 1440m rimuove l'override
+        cfg = ConfigMutations.setAppOverride(cfg, "com.roblox.client", 0, 1500L, "tablet")
+        assertEquals(0, cfg.appOverrides["com.roblox.client"])
+        val appZero = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, null, emptyList(), "tablet")
+        assertEquals(
+            BlockReason.APP_LIMIT,
+            LimitEngine.evaluatePackage("com.roblox.client", cfg, appZero, wednesday, 12 * 60).reason
+        )
+        cfg = ConfigMutations.setAppOverride(cfg, "com.roblox.client", 1440, 1600L, "tablet")
+        assertFalse(cfg.appOverrides.containsKey("com.roblox.client"))
+
+        // Categoria 0m blocca subito
+        val giochiZero = cfg.categories.first { it.id == "giochi" }.copy(dailyLimitMinutes = 0)
+        cfg = ConfigMutations.upsertCategory(cfg, giochiZero, 1700L, "tablet")
+        val catZero = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, null, emptyList(), "tablet")
+        assertTrue(catZero.byCategory["giochi"]!!.blocked)
+        assertEquals(
+            BlockReason.CATEGORY_LIMIT,
+            LimitEngine.evaluatePackage("com.epicgames.fortnite", cfg, catZero, wednesday, 12 * 60).reason
+        )
+    }
+
+    @Test
+    fun limitMigrationNormalizesLegacyValuesPreservingSemantics() {
+        val raw = FamilyConfig(
+            childName = "Profilo",
+            globalDailyLimitMinutes = 1440,
+            deviceDailyLimitMinutes = -5,
+            devicePerDayLimits = mapOf(1 to 1440, 2 to 0, 3 to 90, 4 to 2000),
+            deviceLimitOverrides = mapOf(
+                "dev_unlim_1440" to 1440,
+                "dev_neg" to -10,
+                "dev_timed" to 120,
+                "dev_null" to null
+            ),
+            categories = listOf(
+                CategoryRule(
+                    id = "c1",
+                    name = "Giochi",
+                    dailyLimitMinutes = 1440,
+                    perDayLimits = mapOf(1 to 180, 2 to 1500, 3 to -2, 4 to null)
+                ),
+                CategoryRule(
+                    id = "c2",
+                    name = "Social",
+                    dailyLimitMinutes = 0
+                )
+            ),
+            appOverrides = mapOf(
+                "app.blocked" to 0,
+                "app.timed" to 45,
+                "app.neg" to -3,
+                "app.unlim1440" to 1440,
+                "app.unlimBig" to 3000
+            )
+        )
+
+        val migrated = LimitSliderPolicy.migrateConfig(raw)
+        assertNull(migrated.globalDailyLimitMinutes)
+        assertEquals(0, migrated.deviceDailyLimitMinutes)
+        assertNull(migrated.devicePerDayLimits[1])
+        assertEquals(0, migrated.devicePerDayLimits[2])
+        assertEquals(90, migrated.devicePerDayLimits[3])
+        assertNull(migrated.devicePerDayLimits[4])
+
+        // Chiave presente vs assente preservata
+        assertTrue(migrated.deviceLimitOverrides.containsKey("dev_unlim_1440"))
+        assertNull(migrated.deviceLimitOverrides["dev_unlim_1440"])
+        assertEquals(0, migrated.deviceLimitOverrides["dev_neg"])
+        assertEquals(120, migrated.deviceLimitOverrides["dev_timed"])
+        assertTrue(migrated.deviceLimitOverrides.containsKey("dev_null"))
+        assertNull(migrated.deviceLimitOverrides["dev_null"])
+        assertFalse(migrated.deviceLimitOverrides.containsKey("dev_absent"))
+
+        // Categorie
+        val c1 = migrated.categories.first { it.id == "c1" }
+        assertNull(c1.dailyLimitMinutes)
+        assertEquals(180, c1.perDayLimits[1])
+        assertNull(c1.perDayLimits[2])
+        assertEquals(0, c1.perDayLimits[3])
+        assertNull(c1.perDayLimits[4])
+        val c2 = migrated.categories.first { it.id == "c2" }
+        assertEquals(0, c2.dailyLimitMinutes)
+
+        // App overrides: >= 1440 rimossi, < 0 clamped a 0, 0 e 1..1439 preservati
+        assertEquals(0, migrated.appOverrides["app.blocked"])
+        assertEquals(45, migrated.appOverrides["app.timed"])
+        assertEquals(0, migrated.appOverrides["app.neg"])
+        assertFalse(migrated.appOverrides.containsKey("app.unlim1440"))
+        assertFalse(migrated.appOverrides.containsKey("app.unlimBig"))
+
+        // Idempotenza
+        assertEquals(migrated, LimitSliderPolicy.migrateConfig(migrated))
+    }
+
+    @Test
+    fun widgetFormatterResponsiveSizeTiersAndSections() {
+        assertEquals(WidgetSizeTier.SMALL, WidgetFormatter.resolveSizeTier(140, 150))
+        assertEquals(WidgetSizeTier.SMALL, WidgetFormatter.resolveSizeTier(250, 90))
+        assertEquals(WidgetSizeTier.MEDIUM, WidgetFormatter.resolveSizeTier(250, 150))
+        assertEquals(WidgetSizeTier.LARGE, WidgetFormatter.resolveSizeTier(250, 260))
+
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "pixel")
+        cfg = ConfigMutations.updateGlobalLimit(cfg, 180, 1100L, "pixel")
+        cfg = ConfigMutations.updateDeviceDefaultLimit(cfg, 120, emptyMap(), 1200L, "pixel")
+        val devices = listOf(
+            it.mereu.tempofamiglia.domain.DeviceInfo("pixel", "Pixel", role = DeviceRole.CHILD),
+            it.mereu.tempofamiglia.domain.DeviceInfo("tablet", "Tablet", role = DeviceRole.CHILD),
+            it.mereu.tempofamiglia.domain.DeviceInfo("pc", "PC", role = DeviceRole.CHILD),
+            it.mereu.tempofamiglia.domain.DeviceInfo("tv", "TV", role = DeviceRole.CHILD),
+            it.mereu.tempofamiglia.domain.DeviceInfo("parent", "Genitore", role = DeviceRole.PARENT)
+        )
+        val remote = RemoteTotals(
+            dayKey = day,
+            byPackageSeconds = mapOf("com.epicgames.fortnite" to 1800, "com.netflix.mediaclient" to 900),
+            byDeviceSeconds = mapOf("pixel" to 1200, "tablet" to 900, "pc" to 600)
+        )
+        val summary = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, remote, emptyList(), "pixel")
+
+        val small = WidgetFormatter.buildModel(
+            childName = "Profilo",
+            config = cfg,
+            summary = summary,
+            isFirstRunCompleted = true,
+            isPaired = true,
+            isOffline = false,
+            updatedTimeHm = "14:00",
+            devices = devices,
+            currentDeviceId = "pixel",
+            currentDeviceName = "Pixel",
+            dayKey = day,
+            dayOfWeek = wednesday,
+            sizeTier = WidgetSizeTier.SMALL
+        )
+        assertFalse(small.showDevicesSection)
+        assertFalse(small.showCategoriesSection)
+        assertEquals("Tempo totale", small.totalSection.title)
+        assertTrue(small.totalSection.valueLabel.contains("45m / 3h"))
+
+        val medium = WidgetFormatter.buildModel(
+            childName = "Profilo",
+            config = cfg,
+            summary = summary,
+            isFirstRunCompleted = true,
+            isPaired = true,
+            isOffline = false,
+            updatedTimeHm = "14:00",
+            devices = devices,
+            currentDeviceId = "pixel",
+            currentDeviceName = "Pixel",
+            dayKey = day,
+            dayOfWeek = wednesday,
+            sizeTier = WidgetSizeTier.MEDIUM
+        )
+        assertTrue(medium.showDevicesSection)
+        assertFalse(medium.showCategoriesSection)
+        assertEquals(3, medium.deviceRows.size)
+        assertEquals(1, medium.deviceOverflowCount) // tv escluso dal cap 3, parent ignorato
+        assertTrue(medium.deviceRows.first().isCurrentDevice)
+        assertTrue(medium.deviceRows.first().name.contains("Pixel"))
+
+        val large = WidgetFormatter.buildModel(
+            childName = "Profilo",
+            config = cfg,
+            summary = summary,
+            isFirstRunCompleted = true,
+            isPaired = true,
+            isOffline = false,
+            updatedTimeHm = "14:00",
+            devices = devices,
+            currentDeviceId = "pixel",
+            currentDeviceName = "Pixel",
+            dayKey = day,
+            dayOfWeek = wednesday,
+            sizeTier = WidgetSizeTier.LARGE
+        )
+        assertTrue(large.showDevicesSection)
+        assertTrue(large.showCategoriesSection)
+        assertTrue(large.rows.isNotEmpty())
+
+        // Caso 0 minuti -> Bloccato (0m) nel widget
+        val zeroCfg = ConfigMutations.updateGlobalLimit(cfg, 0, 2000L, "pixel")
+        val zeroSummary = LimitEngine.computeEffectiveTotals(zeroCfg, day, wednesday, remote, emptyList(), "pixel")
+        val zeroModel = WidgetFormatter.buildModel(
+            childName = "Profilo",
+            config = zeroCfg,
+            summary = zeroSummary,
+            isFirstRunCompleted = true,
+            isPaired = true,
+            isOffline = false,
+            updatedTimeHm = "14:05",
+            sizeTier = WidgetSizeTier.SMALL
+        )
+        assertTrue(zeroModel.totalSection.isBlocked)
+        assertEquals(100, zeroModel.totalSection.progressPercent)
+        assertEquals("Bloccato (0m)", zeroModel.totalSection.valueLabel)
+    }
+
+    @Test
+    fun round22StringsAndHierarchyConsistencyItEn() {
+        val candidates = listOf(
+            File("app/src/main/res"),
+            File("android/app/src/main/res")
+        )
+        val resDir = candidates.firstOrNull { it.isDirectory }
+            ?: throw AssertionError("Cartella res non trovata")
+
+        fun parseStrings(file: File): Map<String, String> {
+            val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
+            doc.documentElement.normalize()
+            val out = linkedMapOf<String, String>()
+            val nodes = doc.getElementsByTagName("string")
+            for (i in 0 until nodes.length) {
+                val el = nodes.item(i)
+                out[el.attributes.getNamedItem("name").nodeValue] = el.textContent ?: ""
+            }
+            return out
+        }
+
+        val itMap = parseStrings(File(resDir, "values/strings.xml"))
+        val enMap = parseStrings(File(resDir, "values-en/strings.xml"))
+
+        val round22Keys = listOf(
+            "common_blocked",
+            "limit_slider_blocked_value",
+            "limit_slider_unlimited_value",
+            "limit_slider_scale_min",
+            "limit_slider_scale_mid",
+            "limit_slider_scale_max",
+            "limit_slider_app_unlimited",
+            "limit_slider_device_unlimited",
+            "hierarchy_rule_banner",
+            "hierarchy_level_1_total",
+            "hierarchy_level_2_devices",
+            "hierarchy_level_3_categories",
+            "scope_all_devices",
+            "scope_each_device",
+            "scope_this_device_only",
+            "scope_named_device_only",
+            "scope_all_devices_by_category",
+            "scope_category_named",
+            "scope_today_only",
+            "scope_profile_and_local_security",
+            "controls_blocked_badge",
+            "breadcrumb_apps",
+            "breadcrumb_devices",
+            "breadcrumb_categories",
+            "breadcrumb_stats_day",
+            "breadcrumb_controls_category",
+            "breadcrumb_controls_device",
+            "detail_subtitle_app_edit",
+            "detail_subtitle_category_edit",
+            "detail_subtitle_device_edit_this",
+            "detail_subtitle_device_edit_other",
+            "detail_subtitle_stats_category",
+            "detail_subtitle_stats_device_this",
+            "detail_subtitle_stats_device_other",
+            "detail_subtitle_stats_app",
+            "detail_subtitle_stats_day",
+            "widget_section_total",
+            "widget_section_devices",
+            "widget_section_categories",
+            "widget_all_devices",
+            "widget_blocked_short",
+            "widget_device_fallback"
+        )
+        for (key in round22Keys) {
+            assertTrue(itMap[key]?.isNotBlank() == true)
+            assertTrue(enMap[key]?.isNotBlank() == true)
+        }
+        assertTrue(itMap["breadcrumb_apps"]!!.contains(">"))
+        assertTrue(enMap["breadcrumb_apps"]!!.contains(">"))
+        assertTrue(itMap["limit_slider_scale_min"]!!.contains("Bloccato"))
+        assertTrue(enMap["limit_slider_scale_min"]!!.contains("Blocked"))
+        assertTrue(itMap["limit_slider_scale_max"]!!.contains("24h"))
+        assertTrue(enMap["limit_slider_scale_max"]!!.contains("24h"))
+    }
+
+    @Test
+    fun globalLimitExemptCategoryDoesNotCountOrBlockButOtherLimitsHold() {
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
+        cfg = ConfigMutations.updateGlobalLimit(cfg, 60, 1100L, "tablet")
+        cfg = ConfigMutations.updateDeviceDefaultLimit(cfg, 45, emptyMap(), 1200L, "tablet")
+        cfg = ConfigMutations.updateGlobalExemptions(cfg, setOf("film"), emptySet(), 1300L, "tablet")
+        cfg = ConfigMutations.updateDowntime(
+            cfg,
+            DowntimeRule(
+                enabled = true,
+                startMinutes = 21 * 60,
+                endMinutes = 7 * 60,
+                daysOfWeek = setOf(1, 2, 3, 4, 5, 6, 7),
+                exemptCategoryIds = emptySet()
+            ),
+            1400L,
+            "tablet"
+        )
+
+        // 120m in Film (exempt from global limit) + 30m in Giochi (counts toward global)
+        val deltas = listOf(
+            UsageDelta("f1", day, "com.netflix.mediaclient", 120 * 60, 1500L, synced = false),
+            UsageDelta("g1", day, "com.epicgames.fortnite", 30 * 60, 1500L, synced = false)
+        )
+        val summary = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, null, deltas, "tablet")
+        assertEquals(150 * 60, summary.totalSeconds)
+        assertEquals(30 * 60, summary.globalCountedSeconds)
+        assertEquals(30 * 60, summary.globalRemainingSeconds)
+        assertFalse(summary.globalBlocked)
+
+        // Force global limit reached via another 30m in Giochi (globalCounted = 60m)
+        val reachedDeltas = deltas + UsageDelta("g2", day, "com.mojang.minecraftpe", 30 * 60, 1600L, synced = false)
+        val reachedSummary = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, null, reachedDeltas, "tablet")
+        assertTrue(reachedSummary.globalBlocked)
+        assertEquals(60 * 60, reachedSummary.globalCountedSeconds)
+
+        // Set device limit unlimited so we isolate global vs category vs downtime
+        val devUnlimCfg = ConfigMutations.updateDeviceDefaultLimit(cfg, null, emptyMap(), 1700L, "tablet")
+        val devUnlimSummary = LimitEngine.computeEffectiveTotals(devUnlimCfg, day, wednesday, null, reachedDeltas, "tablet")
+        assertTrue(devUnlimSummary.globalBlocked)
+
+        // Film is NOT blocked by GLOBAL_LIMIT (120m used < 180m Film category limit)
+        val netflixOk = LimitEngine.evaluatePackage("com.netflix.mediaclient", devUnlimCfg, devUnlimSummary, wednesday, 15 * 60)
+        assertFalse(netflixOk.blocked)
+        assertFalse(netflixOk.warning)
+
+        // Giochi IS blocked by GLOBAL_LIMIT
+        val fortniteBlocked = LimitEngine.evaluatePackage("com.epicgames.fortnite", devUnlimCfg, devUnlimSummary, wednesday, 15 * 60)
+        assertTrue(fortniteBlocked.blocked)
+        assertEquals(BlockReason.GLOBAL_LIMIT, fortniteBlocked.reason)
+
+        // Film STILL gets blocked by its own CATEGORY_LIMIT (180m)
+        val filmOverDeltas = reachedDeltas + UsageDelta("f2", day, "com.amazon.avod.thirdpartyclient", 60 * 60, 1800L, synced = false)
+        val filmOverSummary = LimitEngine.computeEffectiveTotals(devUnlimCfg, day, wednesday, null, filmOverDeltas, "tablet")
+        val netflixCatBlocked = LimitEngine.evaluatePackage("com.netflix.mediaclient", devUnlimCfg, filmOverSummary, wednesday, 15 * 60)
+        assertTrue(netflixCatBlocked.blocked)
+        assertEquals(BlockReason.CATEGORY_LIMIT, netflixCatBlocked.reason)
+
+        // Film STILL gets blocked by DEVICE_LIMIT when not exempt from device limit
+        val devLimitSummary = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, null, deltas, "tablet")
+        assertTrue(devLimitSummary.currentDeviceBlocked)
+        val netflixDevBlocked = LimitEngine.evaluatePackage("com.netflix.mediaclient", cfg, devLimitSummary, wednesday, 15 * 60)
+        assertTrue(netflixDevBlocked.blocked)
+        assertEquals(BlockReason.DEVICE_LIMIT, netflixDevBlocked.reason)
+
+        // Film STILL gets blocked by DOWNTIME (because downtime.exemptCategoryIds is empty)
+        val netflixDowntime = LimitEngine.evaluatePackage("com.netflix.mediaclient", devUnlimCfg, devUnlimSummary, wednesday, 22 * 60)
+        assertTrue(netflixDowntime.blocked)
+        assertEquals(BlockReason.DOWNTIME, netflixDowntime.reason)
+    }
+
+    @Test
+    fun globalLimitExemptSingleAppInsideNonExemptCategory() {
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
+        cfg = ConfigMutations.updateGlobalLimit(cfg, 30, 1100L, "tablet")
+        // Roblox is inside Giochi (not exempt as category), but exempted individually from global limit
+        cfg = ConfigMutations.updateGlobalExemptions(cfg, emptySet(), setOf("com.roblox.client"), 1200L, "tablet")
+        cfg = ConfigMutations.setAppOverride(cfg, "com.roblox.client", 45, 1300L, "tablet")
+
+        val deltas = listOf(
+            UsageDelta("r1", day, "com.roblox.client", 40 * 60, 1400L, synced = false),
+            UsageDelta("f1", day, "com.epicgames.fortnite", 25 * 60, 1400L, synced = false)
+        )
+        val summary = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, null, deltas, "tablet")
+        // Global only counts Fortnite (25m < 30m)
+        assertEquals(65 * 60, summary.totalSeconds)
+        assertEquals(25 * 60, summary.globalCountedSeconds)
+        assertFalse(summary.globalBlocked)
+        // Category Giochi STILL counts both Roblox + Fortnite = 65m >= 60m!
+        assertEquals(65 * 60, summary.byCategory["giochi"]!!.usedSeconds)
+        assertTrue(summary.byCategory["giochi"]!!.blocked)
+
+        // Now raise Giochi category limit to 120m and hit global limit with Fortnite
+        val bigGiochi = cfg.categories.first { it.id == "giochi" }.copy(dailyLimitMinutes = 120)
+        cfg = ConfigMutations.upsertCategory(cfg, bigGiochi, 1500L, "tablet")
+        val deltas2 = deltas + UsageDelta("f2", day, "com.epicgames.fortnite", 5 * 60, 1600L, synced = false)
+        val summary2 = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, null, deltas2, "tablet")
+        assertTrue(summary2.globalBlocked)
+        assertEquals(30 * 60, summary2.globalCountedSeconds)
+
+        // Fortnite blocked by GLOBAL_LIMIT; Roblox allowed (exempt from global, 40m < 45m app limit)
+        assertEquals(BlockReason.GLOBAL_LIMIT, LimitEngine.evaluatePackage("com.epicgames.fortnite", cfg, summary2, wednesday, 15 * 60).reason)
+        assertFalse(LimitEngine.evaluatePackage("com.roblox.client", cfg, summary2, wednesday, 15 * 60).blocked)
+        assertFalse(summary2.byPackage["com.roblox.client"]!!.blocked)
+        assertTrue(summary2.byPackage["com.epicgames.fortnite"]!!.blocked)
+
+        // Roblox STILL blocked by its own APP_LIMIT at 45m
+        val deltas3 = deltas2 + UsageDelta("r2", day, "com.roblox.client", 5 * 60, 1700L, synced = false)
+        val summary3 = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, null, deltas3, "tablet")
+        val robloxAppBlocked = LimitEngine.evaluatePackage("com.roblox.client", cfg, summary3, wednesday, 15 * 60)
+        assertTrue(robloxAppBlocked.blocked)
+        assertEquals(BlockReason.APP_LIMIT, robloxAppBlocked.reason)
+    }
+
+    @Test
+    fun deviceLimitExemptCategoryAndSingleAppWithRemoteAndLocalTotals() {
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
+        cfg = ConfigMutations.updateGlobalLimit(cfg, 90, 1100L, "tablet")
+        cfg = ConfigMutations.updateDeviceDefaultLimit(cfg, 60, emptyMap(), 1200L, "tablet")
+        cfg = ConfigMutations.updateDeviceDefaultExemptions(cfg, setOf("film"), setOf("com.roblox.client"), 1300L, "tablet")
+
+        // Remote totals with exact byDevicePackageSeconds
+        val remoteExact = RemoteTotals(
+            dayKey = day,
+            byPackageSeconds = mapOf(
+                "com.netflix.mediaclient" to 50 * 60,
+                "com.roblox.client" to 20 * 60,
+                "com.epicgames.fortnite" to 20 * 60
+            ),
+            byDeviceSeconds = mapOf("tablet" to 90 * 60),
+            byDevicePackageSeconds = mapOf(
+                "tablet" to mapOf(
+                    "com.netflix.mediaclient" to 50 * 60,
+                    "com.roblox.client" to 20 * 60,
+                    "com.epicgames.fortnite" to 20 * 60
+                )
+            )
+        )
+        val localDeltas = listOf(
+            UsageDelta("l1", day, "com.epicgames.fortnite", 10 * 60, 1400L, synced = false),
+            UsageDelta("l2", day, "com.roblox.client", 15 * 60, 1400L, synced = false)
+        )
+        val summary = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, remoteExact, localDeltas, "tablet")
+        // Device counts only Fortnite (20m remote + 10m local = 30m)
+        assertEquals(115 * 60, summary.currentDeviceUsedSeconds)
+        assertEquals(30 * 60, summary.currentDeviceCountedSeconds)
+        assertEquals(30 * 60, summary.currentDeviceRemainingSeconds)
+        assertFalse(summary.currentDeviceBlocked)
+        // Global STILL counts all (90m + 25m = 115m >= 90m)
+        assertTrue(summary.globalBlocked)
+        assertEquals(115 * 60, summary.globalCountedSeconds)
+
+        // With global limit removed (and giochi limit still 60m), roblox is blocked by CATEGORY_LIMIT, not DEVICE_LIMIT
+        val noGlobalCfg = ConfigMutations.updateGlobalLimit(cfg, null, 1500L, "tablet")
+        val moreFortnite = localDeltas + UsageDelta("l3", day, "com.epicgames.fortnite", 30 * 60, 1600L, synced = false)
+        val s2 = LimitEngine.computeEffectiveTotals(noGlobalCfg, day, wednesday, remoteExact, moreFortnite, "tablet")
+        assertTrue(s2.currentDeviceBlocked)
+        assertEquals(60 * 60, s2.currentDeviceCountedSeconds)
+        assertEquals(BlockReason.DEVICE_LIMIT, LimitEngine.evaluatePackage("com.epicgames.fortnite", noGlobalCfg, s2, wednesday, 15 * 60).reason)
+        assertFalse(LimitEngine.evaluatePackage("com.netflix.mediaclient", noGlobalCfg, s2, wednesday, 15 * 60).blocked)
+        assertEquals(BlockReason.CATEGORY_LIMIT, LimitEngine.evaluatePackage("com.roblox.client", noGlobalCfg, s2, wednesday, 15 * 60).reason)
+
+        // When giochi category limit is raised (120m), roblox (exempt from device limit) is allowed
+        val raisedGiochiCfg = ConfigMutations.upsertCategory(
+            noGlobalCfg,
+            noGlobalCfg.categories.first { it.id == "giochi" }.copy(dailyLimitMinutes = 120),
+            1650L,
+            "tablet"
+        )
+        val s2Raised = LimitEngine.computeEffectiveTotals(raisedGiochiCfg, day, wednesday, remoteExact, moreFortnite, "tablet")
+        assertTrue(s2Raised.currentDeviceBlocked)
+        assertEquals(BlockReason.DEVICE_LIMIT, LimitEngine.evaluatePackage("com.epicgames.fortnite", raisedGiochiCfg, s2Raised, wednesday, 15 * 60).reason)
+        assertFalse(LimitEngine.evaluatePackage("com.roblox.client", raisedGiochiCfg, s2Raised, wednesday, 15 * 60).blocked)
+
+        // Legacy remote fallback (no byDevicePackageSeconds, only byDeviceCategorySeconds)
+        val remoteLegacy = RemoteTotals(
+            dayKey = day,
+            byPackageSeconds = mapOf("com.netflix.mediaclient" to 40 * 60, "com.epicgames.fortnite" to 25 * 60),
+            byDeviceSeconds = mapOf("tablet" to 65 * 60),
+            byDeviceCategorySeconds = mapOf("tablet" to mapOf("film" to 40 * 60, "giochi" to 25 * 60))
+        )
+        val sLegacy = LimitEngine.computeEffectiveTotals(noGlobalCfg, day, wednesday, remoteLegacy, emptyList(), "tablet")
+        assertEquals(65 * 60, sLegacy.currentDeviceUsedSeconds)
+        assertEquals(25 * 60, sLegacy.currentDeviceCountedSeconds)
+        assertFalse(sLegacy.currentDeviceBlocked)
+    }
+
+    @Test
+    fun perDeviceCustomExemptionsOverrideAndInheritFallback() {
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "dev_a")
+        cfg = ConfigMutations.updateDeviceDefaultLimit(cfg, 60, emptyMap(), 1100L, "dev_a")
+        cfg = ConfigMutations.updateDeviceDefaultExemptions(cfg, setOf("film"), emptySet(), 1200L, "dev_a")
+
+        // dev_b explicitly overrides with EMPTY exemptions (must NOT inherit "film")
+        cfg = ConfigMutations.setDeviceExemptionsOverride(cfg, "dev_b", LimitExemptions(), 1300L, "dev_a")
+        // dev_c explicitly overrides with giochi exempt (must NOT inherit "film")
+        cfg = ConfigMutations.setDeviceExemptionsOverride(cfg, "dev_c", LimitExemptions(categoryIds = setOf("giochi")), 1400L, "dev_a")
+
+        assertFalse(LimitEngine.hasCustomDeviceExemptions(cfg, "dev_a"))
+        assertTrue(LimitEngine.hasCustomDeviceExemptions(cfg, "dev_b"))
+        assertTrue(LimitEngine.hasCustomDeviceExemptions(cfg, "dev_c"))
+
+        assertTrue(LimitEngine.isPackageExemptFromDeviceLimit(cfg, "dev_a", "com.netflix.mediaclient"))
+        assertFalse(LimitEngine.isPackageExemptFromDeviceLimit(cfg, "dev_b", "com.netflix.mediaclient"))
+        assertFalse(LimitEngine.isPackageExemptFromDeviceLimit(cfg, "dev_c", "com.netflix.mediaclient"))
+        assertTrue(LimitEngine.isPackageExemptFromDeviceLimit(cfg, "dev_c", "com.epicgames.fortnite"))
+
+        // Atomic setDeviceOverride sets both limit mode and exemptions
+        cfg = ConfigMutations.setDeviceOverride(
+            cfg,
+            "dev_b",
+            DeviceLimitMode.Minutes(45),
+            LimitExemptions(packages = setOf("com.netflix.mediaclient")),
+            1500L,
+            "dev_a"
+        )
+        assertEquals(45, cfg.deviceLimitOverrides["dev_b"])
+        assertTrue(LimitEngine.isPackageExemptFromDeviceLimit(cfg, "dev_b", "com.netflix.mediaclient"))
+
+        // Reset exemptions override to null -> falls back to general
+        cfg = ConfigMutations.setDeviceExemptionsOverride(cfg, "dev_b", null, 1600L, "dev_a")
+        assertFalse(LimitEngine.hasCustomDeviceExemptions(cfg, "dev_b"))
+        assertTrue(LimitEngine.isPackageExemptFromDeviceLimit(cfg, "dev_b", "com.netflix.mediaclient"))
+    }
+
+    @Test
+    fun alwaysFreeAppsAndZeroMinuteLimitsWithExemptions() {
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
+        cfg = ConfigMutations.setAppAssignment(cfg, "com.example.freeapp", AppAssignmentMode.Exempt, 1100L, "tablet")
+        cfg = ConfigMutations.updateGlobalLimit(cfg, 0, 1200L, "tablet")
+        cfg = ConfigMutations.updateDeviceDefaultLimit(cfg, 0, emptyMap(), 1300L, "tablet")
+        cfg = ConfigMutations.updateGlobalExemptions(cfg, setOf("film"), emptySet(), 1400L, "tablet")
+        cfg = ConfigMutations.updateDeviceDefaultExemptions(cfg, setOf("film"), emptySet(), 1500L, "tablet")
+        cfg = ConfigMutations.updateDowntime(
+            cfg,
+            DowntimeRule(enabled = true, startMinutes = 0, endMinutes = 0, daysOfWeek = setOf(1, 2, 3, 4, 5, 6, 7)),
+            1600L,
+            "tablet"
+        )
+
+        val deltas = listOf(UsageDelta("free1", day, "com.example.freeapp", 60 * 60, 1700L, synced = false))
+        val summary = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, null, deltas, "tablet")
+        assertEquals(0, summary.globalCountedSeconds)
+        assertEquals(0, summary.currentDeviceCountedSeconds)
+        assertTrue(summary.globalBlocked)
+        assertTrue(summary.currentDeviceBlocked)
+
+        // Always-free app is exempt from global, device, AND downtime
+        assertFalse(LimitEngine.evaluatePackage("com.example.freeapp", cfg, summary, wednesday, 15 * 60).blocked)
+        assertTrue(LimitEngine.isPackageExemptFromGlobalLimit(cfg, "com.example.freeapp"))
+        assertTrue(LimitEngine.isPackageExemptFromDeviceLimit(cfg, "tablet", "com.example.freeapp"))
+
+        // Exempt category "film" works even when both global & device limits are 0m (outside downtime)
+        val noDowntime = ConfigMutations.updateDowntime(cfg, DowntimeRule(enabled = false), 1800L, "tablet")
+        val noDtSummary = LimitEngine.computeEffectiveTotals(noDowntime, day, wednesday, null, deltas, "tablet")
+        assertFalse(LimitEngine.evaluatePackage("com.netflix.mediaclient", noDowntime, noDtSummary, wednesday, 15 * 60).blocked)
+        assertTrue(LimitEngine.evaluatePackage("com.epicgames.fortnite", noDowntime, noDtSummary, wednesday, 15 * 60).blocked)
+    }
+
+    @Test
+    fun categoryEditorExemptionShortcutsDeleteAndMigration() {
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
+        val film = cfg.categories.first { it.id == "film" }
+
+        // Enable both shortcuts via upsertCategory
+        cfg = ConfigMutations.upsertCategory(cfg, film, 1100L, "tablet", exemptFromGlobal = true, exemptFromDevice = true)
+        assertTrue(cfg.globalExemptCategoryIds.contains("film"))
+        assertTrue(cfg.deviceExemptCategoryIds.contains("film"))
+
+        // Disable only global shortcut
+        cfg = ConfigMutations.upsertCategory(cfg, film, 1200L, "tablet", exemptFromGlobal = false, exemptFromDevice = true)
+        assertFalse(cfg.globalExemptCategoryIds.contains("film"))
+        assertTrue(cfg.deviceExemptCategoryIds.contains("film"))
+
+        // Legacy film migration does NOT rename when film is referenced in exemptions
+        val legacyFilm = FamilyConfig(
+            categories = listOf(
+                CategoryRule(
+                    id = "film",
+                    name = "Film",
+                    icon = "film",
+                    colorHex = "#E37400",
+                    enabled = true,
+                    dailyLimitMinutes = 180,
+                    packages = listOf("com.netflix.mediaclient", "com.amazon.avod.thirdpartyclient")
+                )
+            ),
+            globalExemptCategoryIds = setOf("film")
+        )
+        assertEquals("film", SeedDefaults.migrateLegacyFilmCategory(legacyFilm).categories.first().id)
+
+        // Migration preserves all exemptions & exemptPackages
+        cfg = ConfigMutations.updateGlobalExemptions(cfg, setOf("film"), setOf("com.example.p1"), 1300L, "tablet")
+        cfg = ConfigMutations.setDeviceExemptionsOverride(cfg, "dev1", LimitExemptions(setOf("film"), setOf("com.example.p2")), 1400L, "tablet")
+        cfg = ConfigMutations.setAppAssignment(cfg, "com.example.free", AppAssignmentMode.Exempt, 1500L, "tablet")
+        val migrated = LimitSliderPolicy.migrateConfig(cfg.copy(globalDailyLimitMinutes = 1440))
+        assertNull(migrated.globalDailyLimitMinutes)
+        assertEquals(setOf("film"), migrated.globalExemptCategoryIds)
+        assertEquals(setOf("com.example.p1"), migrated.globalExemptPackages)
+        assertEquals(setOf("film"), migrated.deviceExemptCategoryIds)
+        assertEquals(setOf("com.example.p2"), migrated.deviceExemptionsByDevice["dev1"]?.packages)
+        assertTrue(migrated.exemptPackages.contains("com.example.free"))
+
+        // removeAppAssignment cleans up global/device/per-device exemption packages
+        cfg = ConfigMutations.removeAppAssignment(cfg, "com.example.p1", nowMs = 1600L, deviceId = "tablet")
+        assertFalse(cfg.globalExemptPackages.contains("com.example.p1"))
+        cfg = ConfigMutations.removeAppAssignment(cfg, "com.example.p2", nowMs = 1700L, deviceId = "tablet")
+        assertFalse(cfg.deviceExemptionsByDevice["dev1"]!!.packages.contains("com.example.p2"))
+
+        // deleteCategory cleans up category from global, general device, and per-device exemptions
+        cfg = ConfigMutations.deleteCategory(cfg, "film", 1800L, "tablet")
+        assertFalse(cfg.globalExemptCategoryIds.contains("film"))
+        assertFalse(cfg.deviceExemptCategoryIds.contains("film"))
+        assertFalse(cfg.deviceExemptionsByDevice["dev1"]!!.categoryIds.contains("film"))
+    }
+
+    @Test
+    fun widgetFormatterUsesCountedSecondsWhenLimitsHaveExemptions() {
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "pixel")
+        cfg = ConfigMutations.updateGlobalLimit(cfg, 60, 1100L, "pixel")
+        cfg = ConfigMutations.updateDeviceDefaultLimit(cfg, 60, emptyMap(), 1200L, "pixel")
+        cfg = ConfigMutations.updateGlobalExemptions(cfg, setOf("film"), emptySet(), 1300L, "pixel")
+        cfg = ConfigMutations.updateDeviceDefaultExemptions(cfg, setOf("film"), emptySet(), 1400L, "pixel")
+
+        val remote = RemoteTotals(
+            dayKey = day,
+            byPackageSeconds = mapOf("com.netflix.mediaclient" to 50 * 60, "com.epicgames.fortnite" to 20 * 60),
+            byDeviceSeconds = mapOf("pixel" to 70 * 60),
+            byDevicePackageSeconds = mapOf(
+                "pixel" to mapOf("com.netflix.mediaclient" to 50 * 60, "com.epicgames.fortnite" to 20 * 60)
+            )
+        )
+        val summary = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, remote, emptyList(), "pixel")
+        val model = WidgetFormatter.buildModel(
+            childName = "Profilo",
+            config = cfg,
+            summary = summary,
+            isFirstRunCompleted = true,
+            isPaired = true,
+            isOffline = false,
+            updatedTimeHm = "16:00",
+            devices = listOf(it.mereu.tempofamiglia.domain.DeviceInfo("pixel", "Pixel", role = DeviceRole.CHILD)),
+            currentDeviceId = "pixel",
+            currentDeviceName = "Pixel",
+            dayKey = day,
+            dayOfWeek = wednesday,
+            sizeTier = WidgetSizeTier.MEDIUM
+        )
+        assertFalse(model.totalSection.isBlocked)
+        assertEquals("20m / 1h", model.totalSection.valueLabel)
+        assertFalse(model.deviceRows.first().isBlocked)
+        assertEquals("20m / 1h", model.deviceRows.first().timeLabel)
+    }
+
+    @Test
+    fun round23ExemptionStringsItEnConsistent() {
+        val candidates = listOf(
+            File("app/src/main/res"),
+            File("android/app/src/main/res")
+        )
+        val resDir = candidates.firstOrNull { it.isDirectory }
+            ?: throw AssertionError("Cartella res non trovata")
+
+        fun parseStrings(file: File): Map<String, String> {
+            val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
+            doc.documentElement.normalize()
+            val out = linkedMapOf<String, String>()
+            val nodes = doc.getElementsByTagName("string")
+            for (i in 0 until nodes.length) {
+                val el = nodes.item(i)
+                out[el.attributes.getNamedItem("name").nodeValue] = el.textContent ?: ""
+            }
+            return out
+        }
+
+        val itMap = parseStrings(File(resDir, "values/strings.xml"))
+        val enMap = parseStrings(File(resDir, "values-en/strings.xml"))
+
+        val round23Keys = listOf(
+            "controls_global_exempt_categories_title",
+            "controls_global_exempt_apps_title",
+            "controls_global_exempt_scope",
+            "controls_device_exempt_categories_title",
+            "controls_device_exempt_apps_title",
+            "controls_device_exempt_scope",
+            "controls_device_modal_exempt_header",
+            "controls_device_modal_exempt_inherited",
+            "controls_device_modal_exempt_custom",
+            "controls_device_modal_exempt_reset",
+            "controls_device_modal_exempt_custom_badge",
+            "controls_cat_exempt_header",
+            "controls_cat_exempt_global_title",
+            "controls_cat_exempt_global_desc",
+            "controls_cat_exempt_device_title",
+            "controls_cat_exempt_device_desc",
+            "controls_cat_badge_exempt_both",
+            "controls_cat_badge_exempt_global",
+            "controls_cat_badge_exempt_device",
+            "exempt_picker_none_selected",
+            "exempt_picker_categories_empty",
+            "exempt_picker_apps_empty",
+            "exempt_picker_always_free_note",
+            "exempt_picker_always_free_badge",
+            "exempt_picker_saved_snack",
+            "exempt_time_excluded_note",
+            "exempt_time_excluded_short"
+        )
+        for (key in round23Keys) {
+            assertTrue(itMap[key]?.isNotBlank() == true)
+            assertTrue(enMap[key]?.isNotBlank() == true)
+        }
+    }
+
+    @Test
+    fun downtimeSingleAppExemptionSemanticsAndOtherLimitsHold() {
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
+        cfg = ConfigMutations.updateGlobalLimit(cfg, 60, 1100L, "tablet")
+        cfg = ConfigMutations.updateDeviceDefaultLimit(cfg, 45, emptyMap(), 1200L, "tablet")
+        cfg = ConfigMutations.setAppAssignment(cfg, "com.example.free", AppAssignmentMode.Exempt, 1300L, "tablet")
+        cfg = ConfigMutations.setAppOverride(cfg, "com.roblox.client", 20, 1350L, "tablet")
+        cfg = ConfigMutations.updateDowntime(
+            cfg,
+            DowntimeRule(
+                enabled = true,
+                startMinutes = 21 * 60,
+                endMinutes = 7 * 60,
+                daysOfWeek = setOf(1, 2, 3, 4, 5, 6, 7),
+                exemptCategoryIds = setOf("film", "nonexistent_cat"),
+                exemptPackages = setOf("  com.roblox.client  ", " ", "com.example.standalone")
+            ),
+            1400L,
+            "tablet"
+        )
+
+        // updateDowntime cleans invalid category ids and trims/removes blank packages
+        assertEquals(setOf("film"), cfg.downtime.exemptCategoryIds)
+        assertEquals(setOf("com.roblox.client", "com.example.standalone"), cfg.downtime.exemptPackages)
+
+        // No limits reached yet, during downtime (22:00)
+        val lightSummary = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, null, emptyList(), "tablet")
+        assertTrue(LimitEngine.isPackageExemptFromDowntime(cfg, "com.roblox.client"))
+        assertTrue(LimitEngine.isPackageExemptFromDowntime(cfg, "com.example.standalone"))
+        assertTrue(LimitEngine.isPackageExemptFromDowntime(cfg, "com.netflix.mediaclient"))
+        assertTrue(LimitEngine.isPackageExemptFromDowntime(cfg, "com.example.free"))
+        assertFalse(LimitEngine.isPackageExemptFromDowntime(cfg, "com.epicgames.fortnite"))
+
+        assertFalse(LimitEngine.evaluatePackage("com.roblox.client", cfg, lightSummary, wednesday, 22 * 60).blocked)
+        assertFalse(LimitEngine.evaluatePackage("com.example.standalone", cfg, lightSummary, wednesday, 22 * 60).blocked)
+        assertFalse(LimitEngine.evaluatePackage("com.netflix.mediaclient", cfg, lightSummary, wednesday, 22 * 60).blocked)
+        assertFalse(LimitEngine.evaluatePackage("com.example.free", cfg, lightSummary, wednesday, 22 * 60).blocked)
+        val fortniteNight = LimitEngine.evaluatePackage("com.epicgames.fortnite", cfg, lightSummary, wednesday, 22 * 60)
+        assertTrue(fortniteNight.blocked)
+        assertEquals(BlockReason.DOWNTIME, fortniteNight.reason)
+
+        // Exempt-at-night app STILL counts toward and gets blocked by APP_LIMIT (20m)
+        val appLimitDeltas = listOf(UsageDelta("r1", day, "com.roblox.client", 20 * 60, 1500L, synced = false))
+        val appLimitSummary = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, null, appLimitDeltas, "tablet")
+        assertEquals(20 * 60, appLimitSummary.globalCountedSeconds)
+        assertEquals(20 * 60, appLimitSummary.currentDeviceCountedSeconds)
+        val robloxAppBlocked = LimitEngine.evaluatePackage("com.roblox.client", cfg, appLimitSummary, wednesday, 22 * 60)
+        assertTrue(robloxAppBlocked.blocked)
+        assertEquals(BlockReason.APP_LIMIT, robloxAppBlocked.reason)
+
+        // Exempt-at-night app STILL gets blocked by DEVICE_LIMIT (45m) during downtime
+        val noAppLimitCfg = ConfigMutations.setAppOverride(cfg, "com.roblox.client", null, 1600L, "tablet")
+        val devDeltas = listOf(UsageDelta("r2", day, "com.roblox.client", 45 * 60, 1700L, synced = false))
+        val devSummary = LimitEngine.computeEffectiveTotals(noAppLimitCfg, day, wednesday, null, devDeltas, "tablet")
+        assertTrue(devSummary.currentDeviceBlocked)
+        val robloxDevBlocked = LimitEngine.evaluatePackage("com.roblox.client", noAppLimitCfg, devSummary, wednesday, 22 * 60)
+        assertTrue(robloxDevBlocked.blocked)
+        assertEquals(BlockReason.DEVICE_LIMIT, robloxDevBlocked.reason)
+
+        // Exempt-at-night app STILL gets blocked by GLOBAL_LIMIT (60m) during downtime
+        val noDevCfg = ConfigMutations.updateDeviceDefaultLimit(noAppLimitCfg, null, emptyMap(), 1800L, "tablet")
+        val bigGiochi = noDevCfg.categories.first { it.id == "giochi" }.copy(dailyLimitMinutes = 120)
+        val raisedGiochiCfg = ConfigMutations.upsertCategory(noDevCfg, bigGiochi, 1850L, "tablet")
+        val globalDeltas = listOf(UsageDelta("r3", day, "com.roblox.client", 60 * 60, 1900L, synced = false))
+        val globalSummary = LimitEngine.computeEffectiveTotals(raisedGiochiCfg, day, wednesday, null, globalDeltas, "tablet")
+        assertTrue(globalSummary.globalBlocked)
+        val robloxGlobalBlocked = LimitEngine.evaluatePackage("com.roblox.client", raisedGiochiCfg, globalSummary, wednesday, 22 * 60)
+        assertTrue(robloxGlobalBlocked.blocked)
+        assertEquals(BlockReason.GLOBAL_LIMIT, robloxGlobalBlocked.reason)
+
+        // Exempt-at-night app STILL gets blocked by CATEGORY_LIMIT (60m) during downtime
+        val catOnlyCfg = ConfigMutations.updateGlobalLimit(noDevCfg, null, 2000L, "tablet")
+        val catSummary = LimitEngine.computeEffectiveTotals(catOnlyCfg, day, wednesday, null, globalDeltas, "tablet")
+        val robloxCatBlocked = LimitEngine.evaluatePackage("com.roblox.client", catOnlyCfg, catSummary, wednesday, 22 * 60)
+        assertTrue(robloxCatBlocked.blocked)
+        assertEquals(BlockReason.CATEGORY_LIMIT, robloxCatBlocked.reason)
+
+        // setAppDowntimeExempt toggles cleanly and is idempotent when unchanged
+        val sameCfg = ConfigMutations.setAppDowntimeExempt(cfg, "com.roblox.client", true, 2100L, "tablet")
+        assertEquals(cfg.updatedAtMs, sameCfg.updatedAtMs)
+        val toggledOff = ConfigMutations.setAppDowntimeExempt(cfg, "com.roblox.client", false, 2200L, "tablet")
+        assertFalse(toggledOff.downtime.exemptPackages.contains("com.roblox.client"))
+
+        // migrateConfig preserves downtime.exemptPackages
+        val migrated = LimitSliderPolicy.migrateConfig(cfg.copy(globalDailyLimitMinutes = 1440))
+        assertEquals(setOf("com.roblox.client", "com.example.standalone"), migrated.downtime.exemptPackages)
+
+        // removeAppAssignment cleans up downtime.exemptPackages
+        val removed = ConfigMutations.removeAppAssignment(cfg, "com.example.standalone", nowMs = 2300L, deviceId = "tablet")
+        assertFalse(removed.downtime.exemptPackages.contains("com.example.standalone"))
+    }
+
+    @Test
+    fun controlsDetailNavigationStackPushPopTabSwitchAndPredictiveBack() {
+        assertEquals(
+            listOf(
+                ControlsSection.GLOBAL_LIMIT,
+                ControlsSection.DEVICE_LIMIT,
+                ControlsSection.CATEGORIES,
+                ControlsSection.DOWNTIME,
+                ControlsSection.EXTRA_TIME,
+                ControlsSection.PROFILE_PIN,
+                ControlsSection.GROUPS_SERVER
+            ),
+            ControlsSection.entries
+        )
+
+        val onControls = MainNavState<ControlsSection>().selectTab(1)
+        assertEquals(1, onControls.tabIndex)
+        assertNull(onControls.currentDetail)
+        assertTrue(onControls.canGoBack)
+
+        val inGlobal = onControls.pushDetail(ControlsSection.GLOBAL_LIMIT)
+        assertEquals(ControlsSection.GLOBAL_LIMIT, inGlobal.currentDetail)
+        assertEquals(TransitionDirection.PUSH, inGlobal.direction)
+        assertTrue(inGlobal.zIndex > onControls.zIndex)
+        assertTrue(inGlobal.canGoBack)
+
+        // Duplicate push of same section is a no-op
+        assertEquals(inGlobal, inGlobal.pushDetail(ControlsSection.GLOBAL_LIMIT))
+
+        // popBack returns to Controls index first, then Today
+        val backToControls = inGlobal.popBack()
+        assertEquals(1, backToControls.tabIndex)
+        assertNull(backToControls.currentDetail)
+        assertEquals(TransitionDirection.POP, backToControls.direction)
+        assertTrue(backToControls.canGoBack)
+
+        val backToToday = backToControls.popBack()
+        assertEquals(0, backToToday.tabIndex)
+        assertNull(backToToday.currentDetail)
+        assertFalse(backToToday.canGoBack)
+
+        // Re-selecting Controls tab while inside a detail pops back to Controls index
+        val inDowntime = onControls.pushDetail(ControlsSection.DOWNTIME)
+        val reselectPop = inDowntime.selectTab(1)
+        assertEquals(1, reselectPop.tabIndex)
+        assertNull(reselectPop.currentDetail)
+        assertEquals(TransitionDirection.POP, reselectPop.direction)
+
+        // Switching to another tab clears detail stack with coherent direction
+        val toApps = inDowntime.selectTab(2)
+        assertEquals(2, toApps.tabIndex)
+        assertNull(toApps.currentDetail)
+        assertEquals(TransitionDirection.PUSH, toApps.direction)
+
+        val toToday = inDowntime.selectTab(0)
+        assertEquals(0, toToday.tabIndex)
+        assertNull(toToday.currentDetail)
+        assertEquals(TransitionDirection.POP, toToday.direction)
+    }
+
+    @Test
+    fun round24And25StringsAndExtraButtonFixConsistentItEn() {
+        val candidates = listOf(
+            File("app/src/main/res"),
+            File("android/app/src/main/res")
+        )
+        val resDir = candidates.firstOrNull { it.isDirectory }
+            ?: throw AssertionError("Cartella res non trovata")
+
+        fun parseStrings(file: File): Map<String, String> {
+            val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
+            doc.documentElement.normalize()
+            val out = linkedMapOf<String, String>()
+            val nodes = doc.getElementsByTagName("string")
+            for (i in 0 until nodes.length) {
+                val el = nodes.item(i)
+                out[el.attributes.getNamedItem("name").nodeValue] = el.textContent ?: ""
+            }
+            return out
+        }
+
+        val itMap = parseStrings(File(resDir, "values/strings.xml"))
+        val enMap = parseStrings(File(resDir, "values-en/strings.xml"))
+
+        // Fix pulsante Extra: solo "Extra" senza "+" duplicato
+        assertEquals("Extra", itMap["today_extra_short"])
+        assertEquals("Extra", enMap["today_extra_short"])
+
+        val requiredKeys = listOf(
+            "controls_downtime_exempt_categories_title",
+            "controls_downtime_exempt_apps_title",
+            "controls_downtime_exempt_scope",
+            "apps_badge_exempt_night",
+            "apps_sheet_night_exempt_header",
+            "apps_sheet_night_exempt_title",
+            "apps_sheet_night_exempt_badge",
+            "apps_sheet_night_exempt_badge_cat",
+            "apps_sheet_night_exempt_always_free",
+            "apps_sheet_night_exempt_via_category",
+            "apps_sheet_night_exempt_active_desc",
+            "apps_sheet_night_exempt_inactive_desc",
+            "controls_card_global_title",
+            "controls_card_device_title",
+            "controls_card_categories_title",
+            "controls_card_downtime_title",
+            "controls_card_extra_title",
+            "controls_card_profile_title",
+            "controls_card_groups_title",
+            "scope_groups_and_server",
+            "breadcrumb_controls_section",
+            "controls_open_section_cd",
+            "controls_detail_sub_global",
+            "controls_detail_sub_device",
+            "controls_detail_sub_categories",
+            "controls_detail_sub_downtime",
+            "controls_detail_sub_extra",
+            "controls_detail_sub_profile",
+            "controls_detail_sub_groups",
+            "controls_summary_value_used",
+            "controls_summary_device_general_this",
+            "controls_summary_device_general_count",
+            "controls_summary_categories",
+            "controls_summary_categories_limited",
+            "controls_summary_downtime_on",
+            "controls_summary_downtime_off",
+            "controls_summary_downtime_active_now",
+            "controls_summary_downtime_exempt_count",
+            "controls_summary_extra_granted",
+            "controls_summary_extra_none",
+            "controls_summary_profile_pin_on",
+            "controls_summary_profile_pin_off",
+            "controls_summary_groups_connected",
+            "controls_summary_groups_local",
+            "controls_summary_groups_unpaired",
+            "controls_extra_categories_header",
+            "controls_extra_devices_header",
+            "controls_extra_reset_header",
+            "controls_groups_open_devices_btn",
+            "controls_groups_sync_status_card"
+        )
+        for (key in requiredKeys) {
+            assertTrue(itMap[key]?.isNotBlank() == true)
+            assertTrue(enMap[key]?.isNotBlank() == true)
+        }
+        assertTrue(itMap["breadcrumb_controls_section"]!!.contains(">"))
+        assertTrue(enMap["breadcrumb_controls_section"]!!.contains(">"))
     }
 }

@@ -1,7 +1,9 @@
 package it.mereu.tempofamiglia.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,12 +11,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.DateRange
 import androidx.compose.material.icons.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -36,17 +42,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import it.mereu.tempofamiglia.R
 import it.mereu.tempofamiglia.data.AppRepository
 import it.mereu.tempofamiglia.data.StoreSnapshot
 import it.mereu.tempofamiglia.domain.DailySummary
 import it.mereu.tempofamiglia.domain.LimitEngine
-import it.mereu.tempofamiglia.domain.StatsEngine
+import it.mereu.tempofamiglia.ui.UiStrings
 import it.mereu.tempofamiglia.ui.components.AppIconImage
 import it.mereu.tempofamiglia.ui.components.CategoryIconBadge
+import it.mereu.tempofamiglia.ui.components.DetailPageHeader
 import it.mereu.tempofamiglia.ui.components.ElevatedHeroCard
 import it.mereu.tempofamiglia.ui.components.HorizontalUsageBar
 import it.mereu.tempofamiglia.ui.components.PeriodBarChart
@@ -74,13 +85,15 @@ fun StatsDetailView(
     onBack: () -> Unit,
     onNavigate: (StatsDestination) -> Unit
 ) {
+    val context = LocalContext.current
     var rangeDays by remember { mutableIntStateOf(7) }
     val report = remember(
         snapshot.cachedStatsReport,
         snapshot.localRecords,
         snapshot.deltas,
         rangeDays,
-        snapshot.todayDayKey
+        snapshot.todayDayKey,
+        snapshot.activeGroupId
     ) {
         repo.currentStatsReport(rangeDays, snapshot)
     }
@@ -89,12 +102,18 @@ fun StatsDetailView(
         is StatsDestination.Category -> summary.byCategory[destination.categoryId]?.name
             ?: snapshot.config.categories.firstOrNull { it.id == destination.categoryId }?.name
             ?: report.byCategory[destination.categoryId]?.name
-            ?: "Categoria"
+            ?: stringResource(R.string.common_category)
         is StatsDestination.Device -> report.byDevice[destination.deviceId]?.deviceName
             ?: snapshot.devices.firstOrNull { it.deviceId == destination.deviceId }?.deviceName
-            ?: if (destination.deviceId == snapshot.deviceId) snapshot.deviceName else "Dispositivo"
-        is StatsDestination.Day -> StatsEngine.formatDayLabel(destination.dayKey, report.todayKey)
+            ?: if (destination.deviceId == snapshot.deviceId) snapshot.deviceName else stringResource(R.string.common_device)
+        is StatsDestination.Day -> UiStrings.formatDayLabel(context, destination.dayKey, report.todayKey)
         is StatsDestination.App -> remember(destination.packageName) { repo.getAppLabel(destination.packageName) }
+    }
+    val topBarBreadcrumb = when (destination) {
+        is StatsDestination.Category -> stringResource(R.string.breadcrumb_categories, topBarTitle)
+        is StatsDestination.Device -> stringResource(R.string.breadcrumb_devices, topBarTitle)
+        is StatsDestination.Day -> stringResource(R.string.breadcrumb_stats_day, topBarTitle)
+        is StatsDestination.App -> stringResource(R.string.breadcrumb_apps, topBarTitle)
     }
 
     Scaffold(
@@ -102,25 +121,34 @@ fun StatsDetailView(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = topBarTitle,
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column {
+                        Text(
+                            text = topBarBreadcrumb,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = topBarTitle,
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Indietro"
+                            contentDescription = stringResource(R.string.common_back)
                         )
                     }
                 },
                 actions = {
                     if (report.isLocalOnly) {
                         StatusBadge(
-                            text = "Dati locali",
+                            text = stringResource(R.string.stats_local_badge),
                             textColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             backgroundColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                             modifier = Modifier.padding(end = 12.dp)
@@ -142,7 +170,10 @@ fun StatsDetailView(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             if (destination !is StatsDestination.Day) {
-                val options = listOf(7 to "7 giorni", 30 to "30 giorni")
+                val options = listOf(
+                    7 to stringResource(R.string.common_days_full_7),
+                    30 to stringResource(R.string.common_days_full_30)
+                )
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     options.forEachIndexed { index, (days, label) ->
                         SegmentedButton(
@@ -166,44 +197,59 @@ fun StatsDetailView(
                     val title = catTotal?.name ?: catRule?.name ?: catStats?.name ?: destination.categoryId
 
                     ElevatedHeroCard {
-                        Row(
-                            modifier = Modifier.padding(20.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CategoryIconBadge(
-                                iconKey = catRule?.icon ?: "other",
-                                colorHex = catRule?.colorHex ?: "#1A73E8",
-                                size = 52.dp
+                        val todayText = if (catTotal?.limitSeconds != null) {
+                            if (catTotal.limitSeconds <= 0) {
+                                "${stringResource(R.string.stats_today_no_limit, LimitEngine.formatDuration(catTotal.usedSeconds))} · ${stringResource(R.string.controls_blocked_badge)}"
+                            } else {
+                                stringResource(
+                                    R.string.stats_today_with_limit,
+                                    LimitEngine.formatDuration(catTotal.usedSeconds),
+                                    LimitEngine.formatDuration(catTotal.limitSeconds)
+                                )
+                            }
+                        } else {
+                            stringResource(
+                                R.string.stats_today_no_limit,
+                                LimitEngine.formatDuration(catTotal?.usedSeconds ?: 0)
                             )
-                            Spacer(Modifier.width(16.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(title, style = MaterialTheme.typography.headlineSmall)
-                                val todayText = if (catTotal?.limitSeconds != null) {
-                                    "Oggi: ${LimitEngine.formatDuration(catTotal.usedSeconds)} / ${LimitEngine.formatDuration(catTotal.limitSeconds)}"
-                                } else {
-                                    "Oggi: ${LimitEngine.formatDuration(catTotal?.usedSeconds ?: 0)}"
-                                }
+                        }
+                        DetailPageHeader(
+                            breadcrumb = stringResource(R.string.breadcrumb_categories, title),
+                            title = title,
+                            subtitle = stringResource(R.string.detail_subtitle_stats_category, title),
+                            icon = {
+                                CategoryIconBadge(
+                                    iconKey = catRule?.icon ?: "other",
+                                    colorHex = catRule?.colorHex ?: "#1A73E8",
+                                    size = 56.dp
+                                )
+                            },
+                            scopeBadge = stringResource(R.string.scope_all_devices),
+                            modifier = Modifier.padding(20.dp),
+                            extraContent = {
                                 Text(
                                     todayText,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    "Totale ${rangeDays}g: ${LimitEngine.formatDuration(catStats?.totalSeconds ?: 0)}",
+                                    stringResource(
+                                        R.string.stats_period_total,
+                                        rangeDays,
+                                        LimitEngine.formatDuration(catStats?.totalSeconds ?: 0)
+                                    ),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
-                        }
+                        )
                     }
 
-                    SectionHeader(title = "Andamento ultimi $rangeDays giorni")
+                    SectionHeader(title = stringResource(R.string.stats_trend_days, rangeDays))
                     SurfaceCard {
                         Column(modifier = Modifier.padding(16.dp)) {
                             val chartData = report.daysList.map { d ->
-                                val lbl = StatsEngine.formatDayLabel(d.dayKey, report.todayKey).let {
-                                    if (it == "Oggi") "Ogg" else if (it == "Ieri") "Ier" else d.dayKey.takeLast(2)
-                                }
+                                val lbl = UiStrings.formatChartDayLabel(context, d.dayKey, report.todayKey)
                                 lbl to (catStats?.byDay?.get(d.dayKey) ?: d.byCategory[destination.categoryId] ?: 0)
                             }
                             PeriodBarChart(entries = chartData)
@@ -212,7 +258,7 @@ fun StatsDetailView(
 
                     val devEntries = (catStats?.byDevice ?: emptyMap()).entries.sortedByDescending { it.value }
                     if (devEntries.isNotEmpty()) {
-                        SectionHeader(title = "Per dispositivo (${rangeDays}g)")
+                        SectionHeader(title = stringResource(R.string.stats_by_device_period, rangeDays))
                         SurfaceCard {
                             val maxDev = devEntries.maxOfOrNull { it.value }?.coerceAtLeast(1) ?: 1
                             Column(
@@ -231,10 +277,24 @@ fun StatsDetailView(
                                     ) {
                                         Row(
                                             Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(devName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                            Text(LimitEngine.formatDuration(secs), style = MaterialTheme.typography.labelLarge)
+                                            Text(
+                                                devName,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(LimitEngine.formatDuration(secs), style = MaterialTheme.typography.labelLarge)
+                                                Icon(
+                                                    Icons.Rounded.KeyboardArrowRight,
+                                                    contentDescription = stringResource(R.string.today_open_device_cd),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
                                         }
                                         HorizontalUsageBar(
                                             secs.toFloat() / maxDev.toFloat(),
@@ -248,11 +308,11 @@ fun StatsDetailView(
                     }
 
                     val pkgs = ((catStats?.byPackage?.keys ?: emptySet()) + (catRule?.packages ?: emptyList())).distinct()
-                    SectionHeader(title = "App in $title")
+                    SectionHeader(title = stringResource(R.string.stats_apps_in_category, title))
                     SurfaceCard {
                         if (pkgs.isEmpty()) {
                             Text(
-                                "Nessuna app registrata in questa categoria.",
+                                stringResource(R.string.stats_no_apps_in_category),
                                 modifier = Modifier.padding(16.dp),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -277,7 +337,7 @@ fun StatsDetailView(
                                     },
                                     supportingContent = {
                                         Text(
-                                            "Oggi: ${LimitEngine.formatDuration(todayApp)}",
+                                            stringResource(R.string.stats_today_no_limit, LimitEngine.formatDuration(todayApp)),
                                             style = MaterialTheme.typography.bodySmall
                                         )
                                     },
@@ -312,34 +372,64 @@ fun StatsDetailView(
                     val devName = devStats?.deviceName
                         ?: snapshot.devices.firstOrNull { it.deviceId == destination.deviceId }?.deviceName
                         ?: if (destination.deviceId == snapshot.deviceId) snapshot.deviceName else destination.deviceId
+                    val isThisDevice = destination.deviceId == snapshot.deviceId
                     val todayUsed = summary.byDeviceSeconds[destination.deviceId] ?: 0
 
                     ElevatedHeroCard {
-                        Column(
+                        DetailPageHeader(
+                            breadcrumb = stringResource(R.string.breadcrumb_devices, devName),
+                            title = devName,
+                            subtitle = if (isThisDevice) {
+                                stringResource(R.string.detail_subtitle_stats_device_this)
+                            } else {
+                                stringResource(R.string.detail_subtitle_stats_device_other, devName)
+                            },
+                            icon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Phone,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                            },
+                            scopeBadge = if (isThisDevice) {
+                                stringResource(R.string.scope_this_device_only)
+                            } else {
+                                stringResource(R.string.scope_named_device_only, devName)
+                            },
                             modifier = Modifier.padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(devName, style = MaterialTheme.typography.headlineSmall)
-                            Text(
-                                "Oggi: ${LimitEngine.formatDuration(todayUsed)}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                "Totale ${rangeDays}g: ${LimitEngine.formatDuration(devStats?.totalSeconds ?: 0)}",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
+                            extraContent = {
+                                Text(
+                                    stringResource(R.string.stats_today_no_limit, LimitEngine.formatDuration(todayUsed)),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    stringResource(
+                                        R.string.stats_period_total,
+                                        rangeDays,
+                                        LimitEngine.formatDuration(devStats?.totalSeconds ?: 0)
+                                    ),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        )
                     }
 
-                    SectionHeader(title = "Storico giornaliero (${rangeDays}g)")
+                    SectionHeader(title = stringResource(R.string.stats_daily_history_period, rangeDays))
                     SurfaceCard {
                         Column(modifier = Modifier.padding(16.dp)) {
                             val chartData = report.daysList.map { d ->
-                                val lbl = StatsEngine.formatDayLabel(d.dayKey, report.todayKey).let {
-                                    if (it == "Oggi") "Ogg" else if (it == "Ieri") "Ier" else d.dayKey.takeLast(2)
-                                }
+                                val lbl = UiStrings.formatChartDayLabel(context, d.dayKey, report.todayKey)
                                 lbl to (devStats?.byDay?.get(d.dayKey) ?: d.byDevice[destination.deviceId] ?: 0)
                             }
                             PeriodBarChart(entries = chartData)
@@ -348,7 +438,7 @@ fun StatsDetailView(
 
                     val catEntries = (devStats?.byCategory ?: emptyMap()).entries.sortedByDescending { it.value }
                     if (catEntries.isNotEmpty()) {
-                        SectionHeader(title = "Categorie su questo dispositivo (${rangeDays}g)")
+                        SectionHeader(title = stringResource(R.string.stats_categories_on_device, rangeDays))
                         SurfaceCard {
                             val maxC = catEntries.maxOfOrNull { it.value }?.coerceAtLeast(1) ?: 1
                             Column(
@@ -366,17 +456,27 @@ fun StatsDetailView(
                                     ) {
                                         Row(
                                             Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
                                                 cRule?.name ?: report.byCategory[catId]?.name ?: catId,
                                                 style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Medium
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.weight(1f)
                                             )
-                                            Text(
-                                                LimitEngine.formatDuration(secs),
-                                                style = MaterialTheme.typography.labelLarge
-                                            )
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    LimitEngine.formatDuration(secs),
+                                                    style = MaterialTheme.typography.labelLarge
+                                                )
+                                                Icon(
+                                                    Icons.Rounded.KeyboardArrowRight,
+                                                    contentDescription = stringResource(R.string.today_open_category_cd),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
                                         }
                                         HorizontalUsageBar(secs.toFloat() / maxC.toFloat(), col, 6.dp)
                                     }
@@ -387,7 +487,7 @@ fun StatsDetailView(
 
                     val pkgEntries = (devStats?.byPackage ?: emptyMap()).entries.sortedByDescending { it.value }.take(12)
                     if (pkgEntries.isNotEmpty()) {
-                        SectionHeader(title = "App più usate (${rangeDays}g)")
+                        SectionHeader(title = stringResource(R.string.stats_top_apps_period, rangeDays))
                         SurfaceCard {
                             pkgEntries.forEachIndexed { idx, (pkg, secs) ->
                                 val label = remember(pkg) { repo.getAppLabel(pkg) }
@@ -429,31 +529,52 @@ fun StatsDetailView(
                         snapshot.cachedStatsReport,
                         snapshot.localRecords,
                         snapshot.deltas,
-                        snapshot.todayDayKey
+                        snapshot.todayDayKey,
+                        snapshot.activeGroupId
                     ) {
                         repo.currentStatsReport(30, snapshot)
                     }
                     val dayEntry = fullReport.daysList.firstOrNull { it.dayKey == destination.dayKey }
-                    val dayTitle = "${StatsEngine.formatDayLabel(destination.dayKey, fullReport.todayKey)} (${destination.dayKey})"
+                    val dayLabel = UiStrings.formatDayLabel(context, destination.dayKey, fullReport.todayKey)
+                    val dayTitle = "$dayLabel (${destination.dayKey})"
 
                     ElevatedHeroCard {
-                        Column(
+                        DetailPageHeader(
+                            breadcrumb = stringResource(R.string.breadcrumb_stats_day, dayLabel),
+                            title = dayTitle,
+                            subtitle = stringResource(R.string.detail_subtitle_stats_day, dayLabel),
+                            icon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DateRange,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                            },
+                            scopeBadge = stringResource(R.string.scope_all_devices),
                             modifier = Modifier.padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(dayTitle, style = MaterialTheme.typography.titleLarge)
-                            Text(
-                                "Totale: ${LimitEngine.formatDuration(dayEntry?.totalSeconds ?: 0)}",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
+                            extraContent = {
+                                Text(
+                                    stringResource(R.string.stats_day_total, LimitEngine.formatDuration(dayEntry?.totalSeconds ?: 0)),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        )
                     }
 
                     if (dayEntry == null || dayEntry.totalSeconds == 0) {
                         SurfaceCard {
                             Text(
-                                "Nessun utilizzo registrato in questo giorno.",
+                                stringResource(R.string.stats_day_empty),
                                 modifier = Modifier.padding(16.dp),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -461,7 +582,7 @@ fun StatsDetailView(
                         }
                     } else {
                         if (dayEntry.byCategory.isNotEmpty()) {
-                            SectionHeader(title = "Categorie")
+                            SectionHeader(title = stringResource(R.string.stats_section_categories))
                             SurfaceCard {
                                 val cats = dayEntry.byCategory.entries.sortedByDescending { it.value }
                                 cats.forEachIndexed { idx, (catId, secs) ->
@@ -493,7 +614,7 @@ fun StatsDetailView(
                         }
 
                         if (dayEntry.byDevice.isNotEmpty()) {
-                            SectionHeader(title = "Dispositivi")
+                            SectionHeader(title = stringResource(R.string.stats_section_devices))
                             SurfaceCard {
                                 val devs = dayEntry.byDevice.entries.sortedByDescending { it.value }
                                 devs.forEachIndexed { idx, (devId, secs) ->
@@ -526,7 +647,7 @@ fun StatsDetailView(
                         }
 
                         if (dayEntry.byPackage.isNotEmpty()) {
-                            SectionHeader(title = "App")
+                            SectionHeader(title = stringResource(R.string.stats_section_apps))
                             SurfaceCard {
                                 val pkgs = dayEntry.byPackage.entries.sortedByDescending { it.value }
                                 pkgs.forEachIndexed { idx, (pkg, secs) ->
@@ -569,46 +690,49 @@ fun StatsDetailView(
                     val resolved = LimitEngine.resolveCategoryStatus(snapshot.config, pkg)
 
                     ElevatedHeroCard {
-                        Row(
+                        DetailPageHeader(
+                            breadcrumb = stringResource(R.string.breadcrumb_apps, label),
+                            title = label,
+                            subtitle = stringResource(R.string.detail_subtitle_stats_app, label),
+                            icon = { AppIconImage(icon, label, 56.dp) },
+                            scopeBadge = stringResource(R.string.scope_all_devices),
                             modifier = Modifier.padding(20.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AppIconImage(icon, label, 52.dp)
-                            Spacer(Modifier.width(16.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(label, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            extraContent = {
                                 Text(
                                     pkg,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    "Oggi: ${LimitEngine.formatDuration(todayUsed)} · Totale ${rangeDays}g: ${LimitEngine.formatDuration(pkgStats?.totalSeconds ?: 0)}",
+                                    stringResource(
+                                        R.string.stats_app_summary,
+                                        LimitEngine.formatDuration(todayUsed),
+                                        rangeDays,
+                                        LimitEngine.formatDuration(pkgStats?.totalSeconds ?: 0)
+                                    ),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
-                        }
+                        )
                     }
 
                     if (resolved.category != null) {
                         val catAccent = parseHexColor(resolved.category.colorHex, MaterialTheme.colorScheme.primary)
                         StatusBadge(
-                            text = "Categoria: ${resolved.category.name}",
+                            text = stringResource(R.string.stats_app_category_badge, resolved.category.name),
                             textColor = catAccent,
                             backgroundColor = harmonizedCategoryContainer(catAccent, TempoTheme.extended.isDark)
                         )
                     }
 
-                    SectionHeader(title = "Andamento ultimi $rangeDays giorni")
+                    SectionHeader(title = stringResource(R.string.stats_trend_days, rangeDays))
                     SurfaceCard {
                         Column(modifier = Modifier.padding(16.dp)) {
                             val chartData = report.daysList.map { d ->
-                                val lbl = StatsEngine.formatDayLabel(d.dayKey, report.todayKey).let {
-                                    if (it == "Oggi") "Ogg" else if (it == "Ieri") "Ier" else d.dayKey.takeLast(2)
-                                }
+                                val lbl = UiStrings.formatChartDayLabel(context, d.dayKey, report.todayKey)
                                 lbl to (pkgStats?.byDay?.get(d.dayKey) ?: d.byPackage[pkg] ?: 0)
                             }
                             PeriodBarChart(entries = chartData)
@@ -617,7 +741,7 @@ fun StatsDetailView(
 
                     val devEntries = (pkgStats?.byDevice ?: emptyMap()).entries.sortedByDescending { it.value }
                     if (devEntries.isNotEmpty()) {
-                        SectionHeader(title = "Per dispositivo (${rangeDays}g)")
+                        SectionHeader(title = stringResource(R.string.stats_by_device_period, rangeDays))
                         SurfaceCard {
                             devEntries.forEachIndexed { idx, (devId, secs) ->
                                 val dName = report.byDevice[devId]?.deviceName

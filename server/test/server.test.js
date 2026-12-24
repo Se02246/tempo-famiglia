@@ -133,7 +133,8 @@ test('create stores only salted hash of familyCode and SHA-256 hash of deviceTok
     assert.match(rawCode, FAMILY_CODE_RE);
     assert.equal(/[01OIL]/.test(rawCode.slice(3)), false, 'Ambiguous chars must never appear in family code body');
     assert.ok(f.json.deviceToken);
-    assert.equal(f.json.config.categories.length, 2);
+    assert.equal(f.json.config.categories.length, 4);
+    assert.ok(f.json.config.categories.every((c) => c.dailyLimitMinutes === null));
     assert.ok(f.json.totals);
 
     const disk = fs.readFileSync(path.join(ctx.dataDir, 'state.json'), 'utf8');
@@ -479,11 +480,29 @@ test('auth rejects missing and wrong tokens', async () => {
   }
 });
 
+async function createFamilyWithLegacyLimits(ctx, opts = {}) {
+  const f = await createFamily(ctx, opts);
+  const cfg = structuredClone(f.json.config);
+  cfg.categories = cfg.categories.map((c) =>
+    c.id === 'giochi' ? { ...c, dailyLimitMinutes: 60 } :
+    c.id === 'intrattenimento' ? { ...c, dailyLimitMinutes: 180 } : c
+  );
+  cfg.updatedAtMs = f.json.updatedAtMs + 50;
+  const put = await req(ctx.baseUrl, 'PUT', '/api/config', {
+    token: f.json.deviceToken,
+    body: { config: cfg, updatedAtMs: cfg.updatedAtMs },
+  });
+  assert.equal(put.status, 200);
+  f.json.config = put.json.config;
+  f.json.updatedAtMs = put.json.updatedAtMs;
+  return f;
+}
+
 test('delta dedup, cross-device sum, expiration, extra time, resetAtMs and cap 3600s', async () => {
   let fakeNow = Date.now();
   const ctx = await startServer({ nowFn: () => fakeNow });
   try {
-    const f = await createFamily(ctx, { deviceId: 'tablet', deviceName: 'Tablet' });
+    const f = await createFamilyWithLegacyLimits(ctx, { deviceId: 'tablet', deviceName: 'Tablet' });
     const d2Auth = await joinFamily(ctx, f.json.familyCode, { deviceId: 'mamma', deviceName: 'Telefono Mamma' });
     const token1 = f.json.deviceToken;
     const token2 = d2Auth.json.deviceToken;
@@ -632,7 +651,7 @@ test('heartbeat ignores accessibility/deviceAdmin, persistence across restart, r
   const ctx2 = await startServer({ dataDir });
   try {
     const today = await req(ctx2.baseUrl, 'GET', '/api/usage/today', { token: token1 });
-    assert.equal(today.json.totals.byCategory.film.usedSeconds, 600);
+    assert.equal(today.json.totals.byCategory.intrattenimento.usedSeconds, 600);
     const devices = await req(ctx2.baseUrl, 'GET', '/api/devices', { token: token1 });
     assert.equal(devices.json.devices.find((d) => d.deviceId === 'tab-1').deviceName, 'Galaxy Tab S8');
 
@@ -648,7 +667,7 @@ test('heartbeat ignores accessibility/deviceAdmin, persistence across restart, r
 test('defaultCategoryId and per-device limits work coherently on server', async () => {
   const ctx = await startServer();
   try {
-    const tab = await createFamily(ctx, { deviceId: 'tablet', deviceName: 'Tablet' });
+    const tab = await createFamilyWithLegacyLimits(ctx, { deviceId: 'tablet', deviceName: 'Tablet' });
     const phone = await joinFamily(ctx, tab.json.familyCode, { deviceId: 'phone', deviceName: 'Telefono' });
     const free = await joinFamily(ctx, tab.json.familyCode, { deviceId: 'free', deviceName: 'Studio' });
     const today = getRomeDayKey();
@@ -731,7 +750,7 @@ test('stats endpoint returns 7/30 day breakdowns, preserves recorded categoryId,
     const moved = structuredClone(tab.json.config);
     moved.categories = moved.categories.map((c) =>
       c.id === 'giochi' ? { ...c, packages: c.packages.filter((p) => p !== 'com.epicgames.fortnite') } :
-      c.id === 'film' ? { ...c, packages: [...c.packages, 'com.epicgames.fortnite'] } : c
+      c.id === 'intrattenimento' ? { ...c, packages: [...c.packages, 'com.epicgames.fortnite'] } : c
     );
     moved.updatedAtMs = tab.json.updatedAtMs + 2000;
     await req(ctx.baseUrl, 'PUT', '/api/config', {
@@ -778,8 +797,10 @@ test('GET /privacy returns public self-contained Italian HTML with all required 
       'ultimo aggiornamento',
       'titolare del trattamento',
       'nessun server centrale',
-      'codice famiglia',
-      'solo come hash',
+      'codice gruppo',
+      'gruppo dispositivi',
+      'dispositivo controllato',
+      'dispositivo del genitore',
       'identificativo pseudonimo',
       'nomi pacchetto',
       'categoria',
@@ -789,10 +810,9 @@ test('GET /privacy returns public self-contained Italian HTML with all required 
       'nessun contenuto',
       'nessuna posizione',
       'audio o video',
-      'profilo primario',
-      'pin genitore',
+      'altri profili utente',
+      'pin locale',
       'android keystore',
-      'registro locale',
       'statistiche di utilizzo',
       'sovrapposizione',
       'notifiche',
@@ -831,6 +851,309 @@ test('GET /privacy/ and HEAD /privacy return 200 text/html', async () => {
     assert.equal(headRes.status, 200);
     assert.match(headRes.headers.get('content-type') || '', /text\/html/i);
     assert.equal(await headRes.text(), '');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('device role defaults to child, parent reports empty revokedPermissions even with false flags', async () => {
+  const ctx = await startServer();
+  try {
+    const child = await createFamily(ctx, { deviceId: 'child-1', deviceName: 'Tablet Figlio', platform: 'android' });
+    const joinedParent = await req(ctx.baseUrl, 'POST', '/api/families/join', {
+      body: {
+        familyCode: child.json.familyCode,
+        deviceId: 'parent-1',
+        deviceName: 'Telefono Genitore',
+        platform: 'android',
+        role: 'parent',
+        permissions: { usageStats: false, overlay: false, notifications: false, batteryUnrestricted: false },
+      },
+    });
+    assert.equal(joinedParent.status, 200);
+
+    const list = await req(ctx.baseUrl, 'GET', '/api/devices', { token: joinedParent.json.deviceToken });
+    assert.equal(list.status, 200);
+    const childDev = list.json.devices.find((d) => d.deviceId === 'child-1');
+    const parentDev = list.json.devices.find((d) => d.deviceId === 'parent-1');
+
+    assert.equal(childDev.role, 'child');
+    assert.equal(childDev.revokedPermissions.length, 4);
+
+    assert.equal(parentDev.role, 'parent');
+    assert.deepEqual(parentDev.revokedPermissions, []);
+
+    // Cambio ruolo via heartbeat da parent -> child riattiva controllo permessi
+    const hb = await req(ctx.baseUrl, 'POST', '/api/devices/heartbeat', {
+      token: joinedParent.json.deviceToken,
+      body: {
+        deviceName: 'Telefono Genitore',
+        role: 'child',
+        permissions: { usageStats: false, overlay: false, notifications: false, batteryUnrestricted: false },
+      },
+    });
+    assert.equal(hb.status, 200);
+    const updated = hb.json.devices.find((d) => d.deviceId === 'parent-1');
+    assert.equal(updated.role, 'child');
+    assert.equal(updated.revokedPermissions.length, 4);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('default seed creates 4 unlimited categories with verified packages', async () => {
+  const ctx = await startServer();
+  try {
+    const f = await createFamily(ctx, { deviceId: 'dev-seed', deviceName: 'Seed Device' });
+    const cats = f.json.config.categories;
+    assert.deepEqual(
+      cats.map((c) => c.id),
+      ['giochi', 'intrattenimento', 'social', 'utility']
+    );
+    for (const c of cats) {
+      assert.equal(c.enabled, true);
+      assert.equal(c.dailyLimitMinutes, null);
+    }
+    const byId = Object.fromEntries(cats.map((c) => [c.id, c]));
+    assert.ok(byId.giochi.packages.includes('com.epicgames.fortnite'));
+    assert.ok(byId.giochi.packages.includes('com.mojang.minecraftpe'));
+    assert.ok(byId.giochi.packages.includes('com.roblox.client'));
+    assert.ok(byId.intrattenimento.packages.includes('com.google.android.youtube'));
+    assert.ok(byId.intrattenimento.packages.includes('com.netflix.mediaclient'));
+    assert.ok(byId.intrattenimento.packages.includes('com.amazon.avod.thirdpartyclient'));
+    assert.ok(byId.intrattenimento.packages.includes('com.disney.disneyplus'));
+    assert.ok(byId.social.packages.includes('com.instagram.android'));
+    assert.ok(byId.social.packages.includes('com.facebook.katana'));
+    assert.ok(byId.social.packages.includes('com.instagram.barcelona'));
+    assert.ok(byId.social.packages.includes('com.zhiliaoapp.musically'));
+    assert.ok(byId.social.packages.includes('com.twitter.android'));
+    assert.ok(byId.utility.packages.includes('com.whatsapp'));
+    assert.ok(byId.utility.packages.includes('com.android.settings'));
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('single manager device can belong to multiple isolated groups on same server', async () => {
+  const ctx = await startServer();
+  try {
+    const selfGroup = await createFamily(ctx, { deviceId: 'mgr-self', deviceName: 'I miei dispositivi' });
+    const minorGroup = await createFamily(ctx, { deviceId: 'child-tab', deviceName: 'Tablet Minore' });
+    const mgrJoinMinor = await req(ctx.baseUrl, 'POST', '/api/families/join', {
+      body: {
+        familyCode: minorGroup.json.familyCode,
+        deviceId: 'mgr-parent',
+        deviceName: 'Telefono Genitore',
+        role: 'parent',
+      },
+    });
+    assert.equal(mgrJoinMinor.status, 200);
+    assert.notEqual(selfGroup.json.familyId, minorGroup.json.familyId);
+
+    const today = getRomeDayKey();
+    await req(ctx.baseUrl, 'POST', '/api/usage/deltas', {
+      token: selfGroup.json.deviceToken,
+      body: { deltas: [{ eventId: 'self-1', dayKey: today, packageName: 'com.instagram.android', seconds: 900 }] },
+    });
+    await req(ctx.baseUrl, 'POST', '/api/usage/deltas', {
+      token: minorGroup.json.deviceToken,
+      body: { deltas: [{ eventId: 'minor-1', dayKey: today, packageName: 'com.roblox.client', seconds: 1500 }] },
+    });
+
+    const selfToday = await req(ctx.baseUrl, 'GET', '/api/usage/today', { token: selfGroup.json.deviceToken });
+    const minorToday = await req(ctx.baseUrl, 'GET', '/api/usage/today', { token: mgrJoinMinor.json.deviceToken });
+    assert.equal(selfToday.json.totals.byCategory.social.usedSeconds, 900);
+    assert.equal(selfToday.json.totals.byCategory.giochi.usedSeconds, 0);
+    assert.equal(minorToday.json.totals.byCategory.giochi.usedSeconds, 1500);
+    assert.equal(minorToday.json.totals.byCategory.social.usedSeconds, 0);
+
+    // Removing manager from minor group does not affect self group
+    await req(ctx.baseUrl, 'DELETE', '/api/devices/mgr-parent', { token: mgrJoinMinor.json.deviceToken });
+    assert.equal((await req(ctx.baseUrl, 'GET', '/api/config', { token: mgrJoinMinor.json.deviceToken })).status, 401);
+    assert.equal((await req(ctx.baseUrl, 'GET', '/api/config', { token: selfGroup.json.deviceToken })).status, 200);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('GET /privacy supports English via ?lang=en and Accept-Language with IT default and Vary header', async () => {
+  const ctx = await startServer();
+  try {
+    // Default Italian
+    const itRes = await fetch(`${ctx.baseUrl}/privacy`);
+    assert.equal(itRes.status, 200);
+    assert.match(itRes.headers.get('vary') || '', /Accept-Language/i);
+    const itHtml = await itRes.text();
+    assert.match(itHtml, /<html lang="it">/i);
+    assert.match(itHtml, /Informativa sulla privacy/i);
+
+    // Query override ?lang=en
+    const enQueryRes = await fetch(`${ctx.baseUrl}/privacy?lang=en`, {
+      headers: { 'Accept-Language': 'it-IT,it;q=0.9' },
+    });
+    assert.equal(enQueryRes.status, 200);
+    const enQueryHtml = await enQueryRes.text();
+    assert.match(enQueryHtml, /<html lang="en">/i);
+    assert.match(enQueryHtml, /Privacy Policy/i);
+    assert.match(enQueryHtml, /for yourself or for your child/i);
+    assert.equal(/<script\b/i.test(enQueryHtml), false);
+    assert.equal(/src\s*=\s*["']https?:/i.test(enQueryHtml), false);
+
+    // Accept-Language: en
+    const enHeaderRes = await fetch(`${ctx.baseUrl}/privacy`, {
+      headers: { 'Accept-Language': 'en-US,en;q=0.9,it;q=0.5' },
+    });
+    assert.equal(enHeaderRes.status, 200);
+    assert.match(await enHeaderRes.text(), /<html lang="en">/i);
+
+    // Query override ?lang=it beats Accept-Language: en
+    const itQueryRes = await fetch(`${ctx.baseUrl}/privacy?lang=it`, {
+      headers: { 'Accept-Language': 'en-US,en;q=0.9' },
+    });
+    assert.equal(itQueryRes.status, 200);
+    assert.match(await itQueryRes.text(), /<html lang="it">/i);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('limit exemptions sync and exclude exempt usage from global and device limits without bypassing category/app limits', async () => {
+  const ctx = await startServer();
+  try {
+    const devA = await createFamily(ctx, { deviceId: 'dev-a', deviceName: 'Tablet A' });
+    const familyCode = devA.json.familyCode;
+    const tokenA = devA.json.deviceToken;
+    const devB = await joinFamily(ctx, familyCode, { deviceId: 'dev-b', deviceName: 'Phone B' });
+    const tokenB = devB.json.deviceToken;
+
+    const baseCfg = devA.json.config;
+    const nextCfg = {
+      ...baseCfg,
+      globalDailyLimitMinutes: 60,
+      globalExemptCategoryIds: ['utility'],
+      globalExemptPackages: ['com.roblox.client'],
+      deviceDailyLimitMinutes: 45,
+      deviceExemptCategoryIds: ['utility'],
+      deviceExemptPackages: [],
+      deviceExemptionsByDevice: {
+        // Explicit empty override on dev-b: must NOT inherit utility exemption
+        'dev-b': { categoryIds: [], packages: [] },
+      },
+      categories: baseCfg.categories.map((c) => {
+        if (c.id === 'utility') return { ...c, dailyLimitMinutes: 30 };
+        if (c.id === 'giochi') return { ...c, dailyLimitMinutes: 90 };
+        return c;
+      }),
+      appOverrides: {
+        'com.roblox.client': 20,
+      },
+      updatedAtMs: Date.now() + 1000,
+    };
+
+    const putRes = await req(ctx.baseUrl, 'PUT', '/api/config', {
+      token: tokenA,
+      body: { config: nextCfg, updatedAtMs: nextCfg.updatedAtMs, updatedByDeviceId: 'dev-a' },
+    });
+    assert.equal(putRes.status, 200);
+    assert.deepEqual(putRes.json.config.globalExemptCategoryIds, ['utility']);
+    assert.deepEqual(putRes.json.config.globalExemptPackages, ['com.roblox.client']);
+    assert.deepEqual(putRes.json.config.deviceExemptCategoryIds, ['utility']);
+    assert.deepEqual(putRes.json.config.deviceExemptionsByDevice['dev-b'], { categoryIds: [], packages: [] });
+
+    const today = getRomeDayKey();
+    // dev-a: 40m whatsapp (utility, exempt from global & dev-a), 25m roblox (exempt from global, NOT dev-a), 20m fortnite (counts everywhere)
+    await req(ctx.baseUrl, 'POST', '/api/usage/deltas', {
+      token: tokenA,
+      body: {
+        deltas: [
+          { eventId: 'e1', dayKey: today, packageName: 'com.whatsapp', seconds: 40 * 60, recordedAtMs: Date.now() },
+          { eventId: 'e2', dayKey: today, packageName: 'com.roblox.client', seconds: 25 * 60, recordedAtMs: Date.now() },
+          { eventId: 'e3', dayKey: today, packageName: 'com.epicgames.fortnite', seconds: 20 * 60, recordedAtMs: Date.now() },
+        ],
+      },
+    });
+    // dev-b: 50m whatsapp (dev-b has empty override -> counts toward dev-b device limit!)
+    await req(ctx.baseUrl, 'POST', '/api/usage/deltas', {
+      token: tokenB,
+      body: {
+        deltas: [
+          { eventId: 'e4', dayKey: today, packageName: 'com.whatsapp', seconds: 50 * 60, recordedAtMs: Date.now() },
+        ],
+      },
+    });
+
+    const todayRes = await req(ctx.baseUrl, 'GET', '/api/usage/today', { token: tokenA });
+    assert.equal(todayRes.status, 200);
+    const t = todayRes.json.totals;
+
+    // Raw total = 135m; global counted = only fortnite (20m)
+    assert.equal(t.totalSeconds, 135 * 60);
+    assert.equal(t.globalCountedSeconds, 20 * 60);
+    assert.equal(t.globalBlocked, false);
+    assert.equal(t.globalRemainingSeconds, 40 * 60);
+
+    // dev-a: raw 85m, counted 45m (roblox 25m + fortnite 20m) -> blocked at 45m
+    assert.equal(t.byDevice['dev-a'].usedSeconds, 85 * 60);
+    assert.equal(t.byDevice['dev-a'].countedSeconds, 45 * 60);
+    assert.equal(t.byDevice['dev-a'].blocked, true);
+    assert.equal(t.byDevice['dev-a'].byPackage['com.whatsapp'], 40 * 60);
+
+    // dev-b: explicit empty override -> raw 50m, counted 50m -> blocked at 45m
+    assert.equal(t.byDevice['dev-b'].usedSeconds, 50 * 60);
+    assert.equal(t.byDevice['dev-b'].countedSeconds, 50 * 60);
+    assert.equal(t.byDevice['dev-b'].blocked, true);
+
+    // Utility category limit (30m) and Roblox app override (20m) STILL block
+    assert.equal(t.byCategory.utility.blocked, true);
+    assert.equal(t.byPackage['com.roblox.client'].blocked, true);
+    assert.equal(t.byPackage['com.epicgames.fortnite'].blocked, false);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('downtime exemptPackages syncs with dedup/trim and defaults to empty array when omitted', async () => {
+  const ctx = await startServer();
+  try {
+    const devA = await createFamily(ctx, { deviceId: 'dev-a', deviceName: 'Tablet A' });
+    const tokenA = devA.json.deviceToken;
+    assert.deepEqual(devA.json.config.downtime.exemptPackages, []);
+
+    const baseCfg = devA.json.config;
+    const withExempt = {
+      ...baseCfg,
+      downtime: {
+        ...baseCfg.downtime,
+        enabled: true,
+        exemptPackages: ['  com.whatsapp  ', '', 'com.whatsapp', 'com.google.android.apps.maps'],
+      },
+      updatedAtMs: Date.now() + 1000,
+    };
+    const putRes = await req(ctx.baseUrl, 'PUT', '/api/config', {
+      token: tokenA,
+      body: { config: withExempt, updatedAtMs: withExempt.updatedAtMs, updatedByDeviceId: 'dev-a' },
+    });
+    assert.equal(putRes.status, 200);
+    assert.deepEqual(putRes.json.config.downtime.exemptPackages, ['com.whatsapp', 'com.google.android.apps.maps']);
+
+    const getRes = await req(ctx.baseUrl, 'GET', '/api/config', { token: tokenA });
+    assert.equal(getRes.status, 200);
+    assert.deepEqual(getRes.json.config.downtime.exemptPackages, ['com.whatsapp', 'com.google.android.apps.maps']);
+
+    // Legacy config omitting exemptPackages defaults to []
+    const legacyDowntime = { ...baseCfg.downtime };
+    delete legacyDowntime.exemptPackages;
+    const legacyCfg = {
+      ...baseCfg,
+      downtime: legacyDowntime,
+      updatedAtMs: Date.now() + 2000,
+    };
+    const putLegacy = await req(ctx.baseUrl, 'PUT', '/api/config', {
+      token: tokenA,
+      body: { config: legacyCfg, updatedAtMs: legacyCfg.updatedAtMs, updatedByDeviceId: 'dev-a' },
+    });
+    assert.equal(putLegacy.status, 200);
+    assert.deepEqual(putLegacy.json.config.downtime.exemptPackages, []);
   } finally {
     await ctx.close();
   }
