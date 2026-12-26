@@ -99,6 +99,7 @@ import it.mereu.tempofamiglia.domain.DeviceLimitMode
 import it.mereu.tempofamiglia.domain.DeviceLimitSource
 import it.mereu.tempofamiglia.domain.DeviceRole
 import it.mereu.tempofamiglia.domain.DeviceRolePolicy
+import it.mereu.tempofamiglia.domain.DeviceUnlimitedCountingState
 import it.mereu.tempofamiglia.domain.ExtraTimeTarget
 import it.mereu.tempofamiglia.domain.FamilyConfig
 import it.mereu.tempofamiglia.domain.LimitEngine
@@ -108,7 +109,10 @@ import it.mereu.tempofamiglia.domain.ManagedGroupSummary
 import it.mereu.tempofamiglia.domain.PermissionSnapshot
 import it.mereu.tempofamiglia.domain.SeedDefaults
 import it.mereu.tempofamiglia.domain.ServerGuideInfo
+import it.mereu.tempofamiglia.domain.UnlimitedCountingPolicy
 import it.mereu.tempofamiglia.domain.UsageMode
+import it.mereu.tempofamiglia.domain.UsageProgressPolicy
+import it.mereu.tempofamiglia.domain.UsageProgressStatus
 import it.mereu.tempofamiglia.ui.UiStrings
 import it.mereu.tempofamiglia.ui.components.AppIconImage
 import it.mereu.tempofamiglia.ui.components.CategoryGlyph
@@ -222,6 +226,7 @@ fun ControlsDetailScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
                 title = {
@@ -345,18 +350,17 @@ fun ControlsDetailScreen(
                 ControlsSection.GLOBAL_LIMIT -> {
                     SurfaceCard {
                         val totalLimitSec = summary.globalLimitSeconds
-                        val totalUsedSec = if (totalLimitSec != null) summary.globalCountedSeconds else summary.totalSeconds
+                        val totalDisplayedSec = if (totalLimitSec != null) summary.globalCountedSeconds else summary.totalSeconds
                         val totalExcludedSec = (summary.totalSeconds - summary.globalCountedSeconds).coerceAtLeast(0)
-                        val totalAccent = when {
-                            summary.globalBlocked -> MaterialTheme.colorScheme.error
-                            totalLimitSec != null && totalLimitSec > 0 &&
-                                (summary.globalRemainingSeconds ?: Int.MAX_VALUE) <= config.warningThresholdMinutes * 60 -> ext.warning
+                        val totalProgress = UsageProgressPolicy.compute(
+                            usedSeconds = totalDisplayedSec,
+                            limitSeconds = totalLimitSec,
+                            warningThresholdSeconds = config.warningThresholdMinutes * 60
+                        )
+                        val totalAccent = when (totalProgress.status) {
+                            UsageProgressStatus.BLOCKED -> MaterialTheme.colorScheme.error
+                            UsageProgressStatus.WARNING -> ext.warning
                             else -> MaterialTheme.colorScheme.primary
-                        }
-                        val totalProgress = when {
-                            totalLimitSec == null -> if (totalUsedSec > 0) 0.15f else 0f
-                            totalLimitSec <= 0 -> 1f
-                            else -> (totalUsedSec.toFloat() / totalLimitSec.toFloat()).coerceIn(0f, 1f)
                         }
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -370,9 +374,9 @@ fun ControlsDetailScreen(
                                 style = MaterialTheme.typography.titleSmall
                             )
                             HorizontalUsageBar(
-                                progress = totalProgress,
+                                progress = totalProgress.fraction,
                                 color = totalAccent,
-                                height = 16.dp
+                                height = 12.dp
                             )
                             Text(
                                 when {
@@ -423,6 +427,19 @@ fun ControlsDetailScreen(
                                 hasItems = config.globalExemptPackages.isNotEmpty(),
                                 onClick = { requirePin { showGlobalExemptAppsPicker = true } }
                             )
+                            if (config.globalExemptDeviceIds.isNotEmpty()) {
+                                val exemptDeviceNames = config.globalExemptDeviceIds.sorted().map { devId ->
+                                    when {
+                                        devId == snapshot.deviceId -> snapshot.deviceName
+                                        else -> snapshot.devices.firstOrNull { it.deviceId == devId }?.deviceName ?: devId
+                                    }
+                                }.joinToString(", ")
+                                Text(
+                                    stringResource(R.string.controls_global_exempt_devices_note, exemptDeviceNames),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                     }
                 }
@@ -607,6 +624,7 @@ fun ControlsDetailScreen(
                                 val rawUsedSec = summary.byDeviceSeconds[devId] ?: 0
                                 val countedUsedSec = summary.byDeviceCountedSeconds[devId] ?: rawUsedSec
                                 val resolved = LimitEngine.resolveDeviceLimit(config, devId, dayKey, dayOfWeek)
+                                val devUnlimitedState = UnlimitedCountingPolicy.resolveDevice(config, devId, dayKey, dayOfWeek)
                                 val effMin = resolved.effectiveDeviceMinutes
                                 val effSec = effMin?.times(60)
                                 val usedSec = if (effSec != null) countedUsedSec else rawUsedSec
@@ -615,13 +633,14 @@ fun ControlsDetailScreen(
                                 val hasCustomExemptions = LimitEngine.hasCustomDeviceExemptions(config, devId)
                                 val unlimitedText = stringResource(R.string.common_unlimited)
                                 val blockedText = stringResource(R.string.controls_blocked_badge)
-                                val devProgress = when {
-                                    effSec == null -> if (usedSec > 0) 0.15f else 0f
-                                    effSec <= 0 -> 1f
-                                    else -> (usedSec.toFloat() / effSec.toFloat()).coerceIn(0f, 1f)
-                                }
-                                val devAccent = when {
-                                    effSec != null && usedSec >= effSec -> MaterialTheme.colorScheme.error
+                                val devProgress = UsageProgressPolicy.compute(
+                                    usedSeconds = usedSec,
+                                    limitSeconds = effSec,
+                                    warningThresholdSeconds = config.warningThresholdMinutes * 60
+                                )
+                                val devAccent = when (devProgress.status) {
+                                    UsageProgressStatus.BLOCKED -> MaterialTheme.colorScheme.error
+                                    UsageProgressStatus.WARNING -> ext.warning
                                     else -> MaterialTheme.colorScheme.primary
                                 }
                                 val scopeText = if (isThisDevice) {
@@ -718,11 +737,15 @@ fun ControlsDetailScreen(
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        HorizontalUsageBar(progress = devProgress, color = devAccent, height = 10.dp)
+                                        HorizontalUsageBar(
+                                            progress = devProgress.fraction,
+                                            color = devAccent,
+                                            height = 8.dp
+                                        )
                                         Text(
                                             stringResource(R.string.controls_device_today_used, LimitEngine.formatDuration(usedSec)) +
                                                 when {
-                                                    effMin == null -> ""
+                                                    effMin == null -> " · ${UiStrings.deviceUnlimitedSummary(context, devUnlimitedState)}"
                                                     effMin <= 0 -> " · $blockedText"
                                                     else -> " / ${LimitEngine.formatDuration(effMin * 60)}"
                                                 } +
@@ -731,6 +754,13 @@ fun ControlsDetailScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                        if (effMin == null && !devUnlimitedState.countsInGlobal) {
+                                            StatusBadge(
+                                                text = stringResource(R.string.controls_cat_badge_exempt_global),
+                                                textColor = ext.onSuccessContainer,
+                                                backgroundColor = ext.successContainer
+                                            )
+                                        }
                                         if (hasCustomExemptions) {
                                             StatusBadge(
                                                 text = "${stringResource(R.string.controls_device_modal_exempt_custom_badge)}: ${
@@ -767,8 +797,9 @@ fun ControlsDetailScreen(
                     SurfaceCard {
                         config.categories.forEachIndexed { idx, cat ->
                             val catTotal = summary.byCategory[cat.id]
+                            val catUnlimitedState = UnlimitedCountingPolicy.resolveCategory(config, cat)
                             val limitText = when {
-                                cat.dailyLimitMinutes == null -> stringResource(R.string.common_unlimited)
+                                cat.dailyLimitMinutes == null -> UiStrings.categoryUnlimitedSummary(context, catUnlimitedState)
                                 cat.dailyLimitMinutes <= 0 -> stringResource(R.string.controls_blocked_badge)
                                 else -> stringResource(R.string.controls_limit_per_day, LimitEngine.formatDuration(cat.dailyLimitMinutes * 60))
                             }
@@ -784,15 +815,20 @@ fun ControlsDetailScreen(
                                     cat.perDayLimits.size
                                 )
                             } else ""
-                            val catProgress = when {
-                                catTotal?.limitSeconds == null -> if ((catTotal?.usedSeconds ?: 0) > 0) 0.15f else 0f
-                                catTotal.limitSeconds <= 0 -> 1f
-                                else -> (catTotal.usedSeconds.toFloat() / catTotal.limitSeconds.toFloat()).coerceIn(0f, 1f)
+                            val catDisplayedSec = if (catTotal?.limitSeconds != null) {
+                                catTotal.countedSeconds
+                            } else {
+                                catTotal?.usedSeconds ?: 0
                             }
-                            val catAccent = when {
-                                !cat.enabled -> MaterialTheme.colorScheme.outline
-                                catTotal?.blocked == true -> MaterialTheme.colorScheme.error
-                                catTotal?.warning == true -> ext.warning
+                            val catProgress = UsageProgressPolicy.compute(
+                                usedSeconds = catDisplayedSec,
+                                limitSeconds = catTotal?.limitSeconds,
+                                warningThresholdSeconds = config.warningThresholdMinutes * 60,
+                                enabled = cat.enabled
+                            )
+                            val catBarColor = when (catProgress.status) {
+                                UsageProgressStatus.BLOCKED -> MaterialTheme.colorScheme.error
+                                UsageProgressStatus.WARNING -> ext.warning
                                 else -> parseHexColor(cat.colorHex, MaterialTheme.colorScheme.primary)
                             }
                             Column(
@@ -858,7 +894,11 @@ fun ControlsDetailScreen(
                                     )
                                 }
                                 if (cat.enabled) {
-                                    HorizontalUsageBar(progress = catProgress, color = catAccent, height = 5.dp)
+                                    HorizontalUsageBar(
+                                        progress = catProgress.fraction,
+                                        color = catBarColor,
+                                        height = 5.dp
+                                    )
                                 }
                             }
                             if (idx < config.categories.lastIndex) {
@@ -1605,9 +1645,11 @@ fun ControlsDetailScreen(
             initialExemptFromGlobal = false,
             initialExemptFromDevice = false,
             onSave = { cat, exGlobal, exDevice ->
-                repo.upsertCategory(cat, exemptFromGlobal = exGlobal, exemptFromDevice = exDevice)
-                showNewCategoryDialog = false
-                onShowMessage(context.getString(R.string.controls_cat_created, cat.name))
+                requirePin {
+                    repo.upsertCategory(cat, exemptFromGlobal = exGlobal, exemptFromDevice = exDevice)
+                    showNewCategoryDialog = false
+                    onShowMessage(context.getString(R.string.controls_cat_created, cat.name))
+                }
             },
             onDelete = null,
             onDismiss = { showNewCategoryDialog = false }
@@ -1621,9 +1663,11 @@ fun ControlsDetailScreen(
             initialExemptFromGlobal = config.globalExemptCategoryIds.contains(cat.id),
             initialExemptFromDevice = config.deviceExemptCategoryIds.contains(cat.id),
             onSave = { updated, exGlobal, exDevice ->
-                repo.upsertCategory(updated, exemptFromGlobal = exGlobal, exemptFromDevice = exDevice)
-                editingCategory = null
-                onShowMessage(context.getString(R.string.controls_cat_updated, updated.name))
+                requirePin {
+                    repo.upsertCategory(updated, exemptFromGlobal = exGlobal, exemptFromDevice = exDevice)
+                    editingCategory = null
+                    onShowMessage(context.getString(R.string.controls_cat_updated, updated.name))
+                }
             },
             onDelete = {
                 repo.deleteCategory(cat.id)
@@ -1767,6 +1811,7 @@ fun ControlsDetailScreen(
 
     if (showDefaultCategorySheet) {
         DefaultCategoryBottomSheet(
+            config = config,
             categories = config.categories,
             selectedCategoryId = config.defaultCategoryId,
             onSelect = { catId, label ->
@@ -1899,10 +1944,13 @@ fun ControlsDetailScreen(
             dayOfWeek = dayOfWeek,
             initialMode = initialMode,
             initialCustomExemptions = initialCustomExemptions,
-            onSave = { mode, customExemptions ->
-                repo.setDeviceOverride(devId, mode, customExemptions)
-                editingDeviceOverride = null
-                onShowMessage(context.getString(R.string.controls_device_limit_saved, devLabel))
+            initialExemptFromGlobal = config.globalExemptDeviceIds.contains(devId),
+            onSave = { mode, customExemptions, exGlobal ->
+                requirePin {
+                    repo.setDeviceOverride(devId, mode, customExemptions, exemptFromGlobal = exGlobal)
+                    editingDeviceOverride = null
+                    onShowMessage(context.getString(R.string.controls_device_limit_saved, devLabel))
+                }
             },
             onDismiss = { editingDeviceOverride = null }
         )
@@ -1940,11 +1988,13 @@ fun ControlsDetailScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DefaultCategoryBottomSheet(
+    config: FamilyConfig,
     categories: List<CategoryRule>,
     selectedCategoryId: String?,
     onSelect: (categoryId: String?, label: String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val noneLabel = stringResource(R.string.common_none)
     ModalBottomSheet(
@@ -2008,7 +2058,7 @@ private fun DefaultCategoryBottomSheet(
                             if (!cat.enabled) stringResource(R.string.controls_default_category_cat_disabled)
                             else cat.dailyLimitMinutes?.let {
                                 stringResource(R.string.controls_limit_per_day, LimitEngine.formatDuration(it * 60))
-                            } ?: stringResource(R.string.common_unlimited)
+                            } ?: UiStrings.categoryUnlimitedSummary(context, UnlimitedCountingPolicy.resolveCategory(config, cat))
                         )
                     },
                     trailingContent = {
@@ -2033,10 +2083,12 @@ private fun DeviceLimitOverrideDialog(
     dayOfWeek: Int,
     initialMode: DeviceLimitMode,
     initialCustomExemptions: LimitExemptions?,
-    onSave: (DeviceLimitMode, LimitExemptions?) -> Unit,
+    initialExemptFromGlobal: Boolean,
+    onSave: (DeviceLimitMode, LimitExemptions?, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val ext = TempoTheme.extended
     val inherited = remember(config, deviceId, dayKey, dayOfWeek) {
         LimitEngine.resolveDeviceLimit(config, deviceId, DeviceLimitMode.Default, dayKey, dayOfWeek)
     }
@@ -2052,6 +2104,7 @@ private fun DeviceLimitOverrideDialog(
             }
         )
     }
+    var exemptFromGlobal by remember { mutableStateOf(initialExemptFromGlobal) }
     var customExemptions by remember { mutableStateOf(initialCustomExemptions) }
     var showCatsPicker by remember { mutableStateOf(false) }
     var showAppsPicker by remember { mutableStateOf(false) }
@@ -2114,7 +2167,10 @@ private fun DeviceLimitOverrideDialog(
                 R.string.controls_device_limit_effective_global_only,
                 LimitEngine.formatDuration(effGlobalMin * 60)
             )
-        else -> stringResource(R.string.controls_device_limit_effective_unlimited)
+        else -> UiStrings.deviceUnlimitedSummary(
+            context,
+            DeviceUnlimitedCountingState(isUnlimited = true, countsInGlobal = !exemptFromGlobal)
+        )
     }
     val sourceText = when (resolved.source) {
         DeviceLimitSource.GENERAL_DEVICE_DEFAULT ->
@@ -2198,6 +2254,55 @@ private fun DeviceLimitOverrideDialog(
                         onLimitChange = { customLimitMinutes = it },
                         unlimitedLabel = stringResource(R.string.controls_device_limit_opt_unlimited)
                     )
+                }
+                if (resolved.effectiveDeviceMinutes == null || exemptFromGlobal) {
+                    SurfaceCard(
+                        containerColor = ext.cardNestedContainer,
+                        border = BorderStroke(1.dp, ext.cardBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                stringResource(R.string.unlimited_counting_header),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                stringResource(R.string.unlimited_counting_device_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val countsInGlobal = !exemptFromGlobal
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        stringResource(R.string.unlimited_count_in_total_title),
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    Text(
+                                        stringResource(
+                                            if (countsInGlobal) R.string.unlimited_count_in_total_on
+                                            else R.string.unlimited_count_in_total_off
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Switch(
+                                    checked = countsInGlobal,
+                                    onCheckedChange = { checked -> exemptFromGlobal = !checked }
+                                )
+                            }
+                        }
+                    }
                 }
                 SurfaceCard(
                     containerColor = TempoTheme.extended.cardNestedContainer,
@@ -2307,7 +2412,7 @@ private fun DeviceLimitOverrideDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(selectedMode, customExemptions) }
+                onClick = { onSave(selectedMode, customExemptions, exemptFromGlobal) }
             ) { Text(stringResource(R.string.common_save)) }
         },
         dismissButton = {
@@ -2549,42 +2654,108 @@ private fun CategoryEditorDialog(
                 )
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Text(
-                    stringResource(R.string.controls_cat_exempt_header),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.controls_cat_exempt_global_title), style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            stringResource(R.string.controls_cat_exempt_global_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                if (dailyLimit == null) {
+                    val ext = TempoTheme.extended
+                    SurfaceCard(
+                        containerColor = ext.cardNestedContainer,
+                        border = BorderStroke(1.dp, ext.cardBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                stringResource(R.string.unlimited_counting_header),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                stringResource(R.string.unlimited_counting_category_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val countsInGlobal = !exemptFromGlobal
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(stringResource(R.string.unlimited_count_in_total_title), style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        stringResource(
+                                            if (countsInGlobal) R.string.unlimited_count_in_total_on
+                                            else R.string.unlimited_count_in_total_off
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Switch(checked = countsInGlobal, onCheckedChange = { checked -> exemptFromGlobal = !checked })
+                            }
+                            val countsInDevice = !exemptFromDevice
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(stringResource(R.string.unlimited_count_in_device_title), style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        stringResource(
+                                            if (countsInDevice) R.string.unlimited_count_in_device_on
+                                            else R.string.unlimited_count_in_device_off
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Switch(checked = countsInDevice, onCheckedChange = { checked -> exemptFromDevice = !checked })
+                            }
+                        }
                     }
-                    Spacer(Modifier.width(12.dp))
-                    Switch(checked = exemptFromGlobal, onCheckedChange = { exemptFromGlobal = it })
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.controls_cat_exempt_device_title), style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            stringResource(R.string.controls_cat_exempt_device_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                } else {
+                    Text(
+                        stringResource(R.string.controls_cat_exempt_header),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.controls_cat_exempt_global_title), style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                stringResource(R.string.controls_cat_exempt_global_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Switch(checked = exemptFromGlobal, onCheckedChange = { exemptFromGlobal = it })
                     }
-                    Spacer(Modifier.width(12.dp))
-                    Switch(checked = exemptFromDevice, onCheckedChange = { exemptFromDevice = it })
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.controls_cat_exempt_device_title), style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                stringResource(R.string.controls_cat_exempt_device_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Switch(checked = exemptFromDevice, onCheckedChange = { exemptFromDevice = it })
+                    }
                 }
 
                 Row(
@@ -3000,6 +3171,7 @@ private fun ExemptAppsPickerDialog(
                 config.exemptPackages +
                 config.globalExemptPackages +
                 config.deviceExemptPackages +
+                config.categoryExemptPackages +
                 config.deviceExemptionsByDevice.values.flatMap { it.packages } +
                 config.downtime.exemptPackages +
                 initialSelectedPackages +

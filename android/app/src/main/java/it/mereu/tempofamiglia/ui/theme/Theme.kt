@@ -2,6 +2,7 @@ package it.mereu.tempofamiglia.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -36,6 +37,8 @@ data class TempoExtendedColors(
     val dialogContainer: Color,
     val navBarContainer: Color,
     val inputContainer: Color,
+    val sectionHeaderText: Color,
+    val sectionHeaderScope: Color,
     val isDark: Boolean
 )
 
@@ -55,6 +58,8 @@ private val LightExtendedColors = TempoExtendedColors(
     dialogContainer = Color(0xFFFFFFFF),
     navBarContainer = Color(0xFFFFFFFF),
     inputContainer = Color(0xFFFFFFFF),
+    sectionHeaderText = Color(0xFF16191D),
+    sectionHeaderScope = Color(0xFF1A73E8),
     isDark = false
 )
 
@@ -74,6 +79,8 @@ private val DarkExtendedColors = TempoExtendedColors(
     dialogContainer = Color(0xFF212836),
     navBarContainer = Color(0xFF131720),
     inputContainer = Color(0xFF1D2432),
+    sectionHeaderText = Color(0xFFECEEF5),
+    sectionHeaderScope = Color(0xFFA8C7FA),
     isDark = true
 )
 
@@ -276,9 +283,10 @@ fun TempoFamigliaTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = TempoTypography,
-            shapes = TempoShapes,
-            content = content
-        )
+            shapes = TempoShapes
+        ) {
+            CompositionLocalProvider(LocalContentColor provides colorScheme.onBackground, content = content)
+        }
     }
 }
 

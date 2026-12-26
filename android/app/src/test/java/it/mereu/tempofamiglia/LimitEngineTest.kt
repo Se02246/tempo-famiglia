@@ -4,6 +4,7 @@ import it.mereu.tempofamiglia.domain.AppAssignmentMode
 import it.mereu.tempofamiglia.domain.AuthValidation
 import it.mereu.tempofamiglia.domain.BlockDecision
 import it.mereu.tempofamiglia.domain.BlockReason
+import it.mereu.tempofamiglia.domain.BreakdownBarReference
 import it.mereu.tempofamiglia.domain.CategoryAssignmentSource
 import it.mereu.tempofamiglia.domain.CategoryRule
 import it.mereu.tempofamiglia.domain.ConfigMutations
@@ -39,10 +40,13 @@ import it.mereu.tempofamiglia.domain.StatsEngine
 import it.mereu.tempofamiglia.domain.StatsPeriod
 import it.mereu.tempofamiglia.domain.StepNavState
 import it.mereu.tempofamiglia.domain.TransitionDirection
+import it.mereu.tempofamiglia.domain.UnlimitedCountingPolicy
 import it.mereu.tempofamiglia.domain.UrlPolicy
 import it.mereu.tempofamiglia.domain.UsageAccumulator
 import it.mereu.tempofamiglia.domain.UsageDelta
 import it.mereu.tempofamiglia.domain.UsageMode
+import it.mereu.tempofamiglia.domain.UsageProgressPolicy
+import it.mereu.tempofamiglia.domain.UsageProgressStatus
 import it.mereu.tempofamiglia.domain.UsageStatSnapshot
 import it.mereu.tempofamiglia.domain.WidgetFormatter
 import it.mereu.tempofamiglia.domain.WidgetSizeTier
@@ -2853,7 +2857,7 @@ class LimitEngineTest {
         assertNull(cmpZeroPrev.deltaPercent)
 
         // Nice Y axis presets
-        assertEquals(1800, StatsEngine.niceYAxisMaxSeconds(900))
+        assertEquals(1200, StatsEngine.niceYAxisMaxSeconds(900))
         assertEquals(3600, StatsEngine.niceYAxisMaxSeconds(2500))
         assertEquals(10800, StatsEngine.niceYAxisMaxSeconds(8000))
 
@@ -3212,5 +3216,1016 @@ class LimitEngineTest {
             val enPh = placeholderRe.findAll(enVal!!).map { it.value }.toSet()
             assertEquals(itPh, enPh)
         }
+    }
+
+    @Test
+    fun round28UnlimitedCountingPolicyResolvesAppCategoryAndDevice() {
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tablet")
+        val giochi = cfg.categories.first { it.id == "giochi" }.copy(dailyLimitMinutes = null)
+        cfg = ConfigMutations.upsertCategory(cfg, giochi, 1100L, "tablet", exemptFromGlobal = false, exemptFromDevice = false)
+        cfg = ConfigMutations.updateGlobalLimit(cfg, 60, 1200L, "tablet")
+        cfg = ConfigMutations.updateDeviceDefaultLimit(cfg, 45, emptyMap(), 1300L, "tablet")
+
+        // App in unlimited category with no app limit
+        val appDefault = UnlimitedCountingPolicy.resolveApp(cfg, "com.roblox.client")
+        assertTrue(appDefault.isUnlimited)
+        assertFalse(appDefault.isAlwaysFree)
+        assertEquals("giochi", appDefault.assignedCategory?.id)
+        assertTrue(appDefault.countsInGlobal)
+        assertTrue(appDefault.countsInDevice)
+        assertTrue(appDefault.countsInCategory)
+
+        // Exempt app from global/device/category individually
+        cfg = ConfigMutations.setAppExemptions(
+            cfg,
+            "com.roblox.client",
+            exemptFromGlobal = true,
+            exemptFromDevice = false,
+            exemptFromCategory = true,
+            nowMs = 1400L,
+            deviceId = "tablet"
+        )
+        val appCustom = UnlimitedCountingPolicy.resolveApp(cfg, "com.roblox.client")
+        assertFalse(appCustom.countsInGlobal)
+        assertFalse(appCustom.globalExemptViaCategory)
+        assertTrue(appCustom.countsInDevice)
+        assertFalse(appCustom.countsInCategory)
+
+        // Idempotent call keeps updatedAtMs
+        val unchanged = ConfigMutations.setAppExemptions(
+            cfg,
+            "com.roblox.client",
+            exemptFromGlobal = true,
+            exemptFromDevice = false,
+            exemptFromCategory = true,
+            nowMs = 1500L,
+            deviceId = "tablet"
+        )
+        assertEquals(cfg.updatedAtMs, unchanged.updatedAtMs)
+
+        // App with own limit is NOT unlimited
+        cfg = ConfigMutations.setAppOverride(cfg, "com.roblox.client", 20, 1600L, "tablet")
+        assertFalse(UnlimitedCountingPolicy.resolveApp(cfg, "com.roblox.client").isUnlimited)
+
+        // Unassigned app has null assignedCategory
+        val uncatApp = UnlimitedCountingPolicy.resolveApp(cfg, "com.example.uncat")
+        assertTrue(uncatApp.isUnlimited)
+        assertNull(uncatApp.assignedCategory)
+        assertTrue(uncatApp.countsInGlobal)
+        assertTrue(uncatApp.countsInDevice)
+        assertFalse(uncatApp.countsInCategory)
+
+        // Always-free app never counts anywhere
+        cfg = ConfigMutations.setAppAssignment(cfg, "com.example.free", AppAssignmentMode.Exempt, 1700L, "tablet")
+        val freeApp = UnlimitedCountingPolicy.resolveApp(cfg, "com.example.free")
+        assertTrue(freeApp.isAlwaysFree)
+        assertFalse(freeApp.countsInGlobal)
+        assertFalse(freeApp.countsInDevice)
+        assertFalse(freeApp.countsInCategory)
+
+        // Category exemptions propagate to apps via *ExemptViaCategory
+        val film = cfg.categories.first { it.id == "film" }.copy(dailyLimitMinutes = null)
+        cfg = ConfigMutations.upsertCategory(cfg, film, 1800L, "tablet", exemptFromGlobal = true, exemptFromDevice = true)
+        val catBoth = UnlimitedCountingPolicy.resolveCategory(cfg, cfg.categories.first { it.id == "film" })
+        assertTrue(catBoth.isUnlimited)
+        assertFalse(catBoth.countsInGlobal)
+        assertFalse(catBoth.countsInDevice)
+
+        val appInExemptCat = UnlimitedCountingPolicy.resolveApp(cfg, "com.netflix.mediaclient")
+        assertTrue(appInExemptCat.globalExemptViaCategory)
+        assertTrue(appInExemptCat.deviceExemptViaCategory)
+        assertFalse(appInExemptCat.countsInGlobal)
+        assertFalse(appInExemptCat.countsInDevice)
+        assertTrue(appInExemptCat.countsInCategory)
+
+        // All 4 category combinations
+        val c1 = ConfigMutations.upsertCategory(cfg, giochi, 1850L, "tablet", exemptFromGlobal = false, exemptFromDevice = false)
+        assertTrue(UnlimitedCountingPolicy.resolveCategory(c1, c1.categories.first { it.id == "giochi" }).countsInGlobal)
+        assertTrue(UnlimitedCountingPolicy.resolveCategory(c1, c1.categories.first { it.id == "giochi" }).countsInDevice)
+        val c2 = ConfigMutations.upsertCategory(cfg, giochi, 1860L, "tablet", exemptFromGlobal = true, exemptFromDevice = false)
+        assertFalse(UnlimitedCountingPolicy.resolveCategory(c2, c2.categories.first { it.id == "giochi" }).countsInGlobal)
+        assertTrue(UnlimitedCountingPolicy.resolveCategory(c2, c2.categories.first { it.id == "giochi" }).countsInDevice)
+        val c3 = ConfigMutations.upsertCategory(cfg, giochi, 1870L, "tablet", exemptFromGlobal = false, exemptFromDevice = true)
+        assertTrue(UnlimitedCountingPolicy.resolveCategory(c3, c3.categories.first { it.id == "giochi" }).countsInGlobal)
+        assertFalse(UnlimitedCountingPolicy.resolveCategory(c3, c3.categories.first { it.id == "giochi" }).countsInDevice)
+
+        // Device unlimited states (general vs custom vs limited)
+        cfg = ConfigMutations.setDeviceOverride(cfg, "tablet", DeviceLimitMode.Unlimited, null, 1900L, "tablet", exemptFromGlobal = true)
+        val devExempt = UnlimitedCountingPolicy.resolveDevice(cfg, "tablet", day, wednesday)
+        assertTrue(devExempt.isUnlimited)
+        assertFalse(devExempt.countsInGlobal)
+
+        val devLimited = UnlimitedCountingPolicy.resolveDevice(cfg, "phone", day, wednesday)
+        assertFalse(devLimited.isUnlimited)
+        assertTrue(devLimited.countsInGlobal)
+
+        cfg = ConfigMutations.updateDeviceDefaultLimit(cfg, null, emptyMap(), 2000L, "tablet")
+        val devGeneralUnlim = UnlimitedCountingPolicy.resolveDevice(cfg, "phone", day, wednesday)
+        assertTrue(devGeneralUnlim.isUnlimited)
+        assertTrue(devGeneralUnlim.countsInGlobal)
+
+        val devOverridePreview = UnlimitedCountingPolicy.resolveDevice(
+            cfg, "phone", DeviceLimitMode.Unlimited, day, wednesday, exemptFromGlobalOverride = true
+        )
+        assertTrue(devOverridePreview.isUnlimited)
+        assertFalse(devOverridePreview.countsInGlobal)
+    }
+
+    @Test
+    fun round28GlobalExemptDeviceAndCategoryExemptPackageEnforcedProperly() {
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "tab-exempt")
+        cfg = ConfigMutations.updateGlobalLimit(cfg, 30, 1100L, "tab-exempt")
+        cfg = ConfigMutations.updateDeviceDefaultLimit(cfg, null, emptyMap(), 1200L, "tab-exempt")
+        val giochi = cfg.categories.first { it.id == "giochi" }.copy(dailyLimitMinutes = 30)
+        cfg = ConfigMutations.upsertCategory(cfg, giochi, 1300L, "tab-exempt", exemptFromGlobal = false, exemptFromDevice = false)
+        cfg = ConfigMutations.setDeviceOverride(cfg, "tab-exempt", DeviceLimitMode.Unlimited, null, 1400L, "tab-exempt", exemptFromGlobal = true)
+        cfg = ConfigMutations.setAppExemptions(cfg, "com.roblox.client", exemptFromCategory = true, nowMs = 1500L, deviceId = "tab-exempt")
+        cfg = ConfigMutations.setAppOverride(cfg, "com.roblox.client", 40, 1550L, "tab-exempt")
+        cfg = ConfigMutations.updateDowntime(
+            cfg,
+            DowntimeRule(enabled = true, startMinutes = 22 * 60, endMinutes = 6 * 60, daysOfWeek = setOf(1, 2, 3, 4, 5, 6, 7)),
+            1600L,
+            "tab-exempt"
+        )
+
+        // With RemoteTotals.byDevicePackageSeconds + unsynced local delta on exempt device
+        val remote = RemoteTotals(
+            dayKey = day,
+            totalSeconds = 50 * 60,
+            byPackageSeconds = mapOf(
+                "com.roblox.client" to 35 * 60,
+                "com.epicgames.fortnite" to 15 * 60
+            ),
+            byDeviceSeconds = mapOf(
+                "tab-exempt" to 35 * 60,
+                "phone-counted" to 15 * 60
+            ),
+            byDevicePackageSeconds = mapOf(
+                "tab-exempt" to mapOf("com.roblox.client" to 35 * 60),
+                "phone-counted" to mapOf("com.epicgames.fortnite" to 15 * 60)
+            )
+        )
+        val localDeltas = listOf(
+            UsageDelta("e1", day, "com.epicgames.fortnite", 15 * 60, 1700L, synced = false)
+        )
+        val sumExemptDev = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, remote, localDeltas, "tab-exempt")
+        // Total displayed includes everything: 50 + 15 = 65m
+        assertEquals(65 * 60, sumExemptDev.totalSeconds)
+        // Global counted excludes tab-exempt completely -> only phone-counted 15m
+        assertEquals(15 * 60, sumExemptDev.globalCountedSeconds)
+        assertFalse(sumExemptDev.globalBlocked)
+        // Category giochi: used = 35 + 30 = 65m, counted excludes roblox (35m) -> counted = 30m -> category blocked!
+        val gTotal = sumExemptDev.byCategory["giochi"]!!
+        assertEquals(65 * 60, gTotal.usedSeconds)
+        assertEquals(30 * 60, gTotal.countedSeconds)
+        assertTrue(gTotal.blocked)
+        // Roblox is exempt from category limit (and tab-exempt is exempt from global), app limit is 40m (used 35m) -> allowed!
+        assertFalse(LimitEngine.evaluatePackage("com.roblox.client", cfg, sumExemptDev, wednesday, 14 * 60).blocked)
+        assertFalse(sumExemptDev.byPackage["com.roblox.client"]!!.blocked)
+        // Fortnite is NOT exempt from category -> blocked by CATEGORY_LIMIT!
+        val fnDecision = LimitEngine.evaluatePackage("com.epicgames.fortnite", cfg, sumExemptDev, wednesday, 14 * 60)
+        assertTrue(fnDecision.blocked)
+        assertEquals(BlockReason.CATEGORY_LIMIT, fnDecision.reason)
+        assertEquals(30 * 60, fnDecision.usedSeconds)
+        // Downtime still blocks exempt device & category-exempt app
+        val nightDecision = LimitEngine.evaluatePackage("com.roblox.client", cfg, sumExemptDev, wednesday, 23 * 60)
+        assertTrue(nightDecision.blocked)
+        assertEquals(BlockReason.DOWNTIME, nightDecision.reason)
+
+        // App limit still blocks roblox at 40m even though exempt from category & device exempt from global
+        val extraRoblox = listOf(UsageDelta("e2", day, "com.roblox.client", 5 * 60, 1750L, synced = false))
+        val sumAppBlocked = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, remote, localDeltas + extraRoblox, "tab-exempt")
+        val robloxAppDec = LimitEngine.evaluatePackage("com.roblox.client", cfg, sumAppBlocked, wednesday, 14 * 60)
+        assertTrue(robloxAppDec.blocked)
+        assertEquals(BlockReason.APP_LIMIT, robloxAppDec.reason)
+
+        // Non-exempt device still gets blocked when global limit is reached (30m)
+        val sumCountedDev = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, remote, localDeltas, "phone-counted")
+        assertEquals(30 * 60, sumCountedDev.globalCountedSeconds)
+        assertTrue(sumCountedDev.globalBlocked)
+        val countedGlobalDec = LimitEngine.evaluatePackage("com.example.other", cfg, sumCountedDev, wednesday, 14 * 60)
+        assertTrue(countedGlobalDec.blocked)
+        assertEquals(BlockReason.GLOBAL_LIMIT, countedGlobalDec.reason)
+
+        // Fallback path when RemoteTotals lacks byDevicePackageSeconds
+        val remoteLegacy = RemoteTotals(
+            dayKey = day,
+            totalSeconds = 50 * 60,
+            byPackageSeconds = mapOf("com.roblox.client" to 35 * 60, "com.epicgames.fortnite" to 15 * 60),
+            byDeviceSeconds = mapOf("tab-exempt" to 35 * 60, "phone-counted" to 15 * 60)
+        )
+        val sumLegacy = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, remoteLegacy, emptyList(), "phone-counted")
+        assertEquals(15 * 60, sumLegacy.globalCountedSeconds)
+
+        // removeAppAssignment cleans up categoryExemptPackages, migrateConfig preserves new fields
+        val migrated = LimitSliderPolicy.migrateConfig(cfg.copy(globalDailyLimitMinutes = 1440))
+        assertEquals(setOf("tab-exempt"), migrated.globalExemptDeviceIds)
+        assertEquals(setOf("com.roblox.client"), migrated.categoryExemptPackages)
+        val removed = ConfigMutations.removeAppAssignment(cfg, "com.roblox.client", nowMs = 2000L, deviceId = "tab-exempt")
+        assertFalse(removed.categoryExemptPackages.contains("com.roblox.client"))
+        // setDeviceGlobalExempt toggle & idempotence
+        val toggledOff = ConfigMutations.setDeviceGlobalExempt(cfg, "tab-exempt", false, 2100L, "tab-exempt")
+        assertFalse(toggledOff.globalExemptDeviceIds.contains("tab-exempt"))
+        assertEquals(toggledOff.updatedAtMs, ConfigMutations.setDeviceGlobalExempt(toggledOff, "tab-exempt", false, 2200L, "tab-exempt").updatedAtMs)
+    }
+
+    @Test
+    fun round28UnlimitedCountingStringsAndPluralsConsistentItEn() {
+        val resDir = listOf(File("android/app/src/main/res"), File("app/src/main/res")).firstOrNull { it.isDirectory }
+            ?: throw AssertionError("Cartella res non trovata")
+        fun parseStrings(file: File): Map<String, String> {
+            val content = file.readText(Charsets.UTF_8)
+            val re = Regex("""<string\s+name="([^"]+)"[^>]*>(.*?)</string>""", setOf(RegexOption.DOT_MATCHES_ALL))
+            return re.findAll(content).associate { it.groupValues[1] to it.groupValues[2] }
+        }
+        val itText = File(resDir, "values/strings.xml").readText(Charsets.UTF_8)
+        val enText = File(resDir, "values-en/strings.xml").readText(Charsets.UTF_8)
+        val itMap = parseStrings(File(resDir, "values/strings.xml"))
+        val enMap = parseStrings(File(resDir, "values-en/strings.xml"))
+        val requiredKeys = listOf(
+            "unlimited_counting_header",
+            "unlimited_counting_app_desc",
+            "unlimited_counting_category_desc",
+            "unlimited_counting_device_desc",
+            "unlimited_count_in_total_title",
+            "unlimited_count_in_total_on",
+            "unlimited_count_in_total_off",
+            "unlimited_count_in_device_title",
+            "unlimited_count_in_device_on",
+            "unlimited_count_in_device_off",
+            "unlimited_count_in_category_title",
+            "unlimited_count_in_category_on",
+            "unlimited_count_in_category_off",
+            "unlimited_count_exempt_via_category",
+            "unlimited_count_always_free_note",
+            "unlimited_status_counts_total",
+            "unlimited_status_exempt_total",
+            "unlimited_status_cat_counts_both",
+            "unlimited_status_cat_exempt_total",
+            "unlimited_status_cat_exempt_device",
+            "unlimited_status_cat_exempt_both",
+            "unlimited_status_app_counts_all",
+            "unlimited_status_app_exempt_all",
+            "unlimited_status_app_counts_total_exempt_cat",
+            "unlimited_status_app_counts_total_exempt_dev_cat",
+            "unlimited_status_app_exempt_total_counts_cat",
+            "unlimited_status_app_exempt_total_and_cat",
+            "apps_badge_exempt_category",
+            "controls_global_exempt_devices_note"
+        )
+        val placeholderRe = Regex("""%\d+\$[sd]""")
+        for (key in requiredKeys) {
+            val itVal = itMap[key]
+            val enVal = enMap[key]
+            assertTrue(!itVal.isNullOrBlank())
+            assertTrue(!enVal.isNullOrBlank())
+            val itPh = placeholderRe.findAll(itVal!!).map { it.value }.toSet()
+            val enPh = placeholderRe.findAll(enVal!!).map { it.value }.toSet()
+            assertEquals(itPh, enPh)
+        }
+        assertTrue(itText.contains("<plurals name=\"exempt_devices_count\">"))
+        assertTrue(enText.contains("<plurals name=\"exempt_devices_count\">"))
+        assertEquals("Illimitato, conta nel totale", itMap["unlimited_status_counts_total"])
+        assertEquals("Illimitato, esente dal totale", itMap["unlimited_status_exempt_total"])
+        assertEquals("Unlimited, counts in total", enMap["unlimited_status_counts_total"])
+        assertEquals("Unlimited, exempt from total", enMap["unlimited_status_exempt_total"])
+    }
+
+    @Test
+    fun round30UsageProgressPolicyProportionalAllLevelsAndStates() {
+        // Disabled
+        val disabled = UsageProgressPolicy.compute(usedSeconds = 1800, limitSeconds = 3600, enabled = false)
+        assertEquals(UsageProgressStatus.DISABLED, disabled.status)
+        assertEquals(0f, disabled.fraction)
+        assertEquals(0, disabled.percent)
+        assertNull(disabled.remainingSeconds)
+
+        // Unlimited: 0s -> 0%, >0s -> stub 15%
+        val unlimZero = UsageProgressPolicy.compute(usedSeconds = 0, limitSeconds = null)
+        assertEquals(UsageProgressStatus.UNLIMITED, unlimZero.status)
+        assertEquals(0f, unlimZero.fraction)
+        assertEquals(0, unlimZero.percent)
+        assertNull(unlimZero.remainingSeconds)
+
+        val unlimActive = UsageProgressPolicy.compute(usedSeconds = 120, limitSeconds = null)
+        assertEquals(UsageProgressStatus.UNLIMITED, unlimActive.status)
+        assertEquals(0.15f, unlimActive.fraction)
+        assertEquals(15, unlimActive.percent)
+        assertNull(unlimActive.remainingSeconds)
+
+        // 0s / 1h -> 0%
+        val zeroOfLimit = UsageProgressPolicy.compute(usedSeconds = 0, limitSeconds = 3600)
+        assertEquals(UsageProgressStatus.NORMAL, zeroOfLimit.status)
+        assertEquals(0f, zeroOfLimit.fraction)
+        assertEquals(0, zeroOfLimit.percent)
+        assertEquals(3600, zeroOfLimit.remainingSeconds)
+
+        // 10s / 1h -> >0 fraction, clamped to min 1%
+        val tiny = UsageProgressPolicy.compute(usedSeconds = 10, limitSeconds = 3600)
+        assertEquals(UsageProgressStatus.NORMAL, tiny.status)
+        assertTrue(tiny.fraction > 0f && tiny.fraction < 0.01f)
+        assertEquals(1, tiny.percent)
+        assertEquals(3590, tiny.remainingSeconds)
+
+        // 25% and 50% proportional
+        val q = UsageProgressPolicy.compute(usedSeconds = 900, limitSeconds = 3600)
+        assertEquals(UsageProgressStatus.NORMAL, q.status)
+        assertTrue(kotlin.math.abs(q.fraction - 0.25f) < 0.001f)
+        assertEquals(25, q.percent)
+
+        val half = UsageProgressPolicy.compute(usedSeconds = 1800, limitSeconds = 3600)
+        assertEquals(UsageProgressStatus.NORMAL, half.status)
+        assertTrue(kotlin.math.abs(half.fraction - 0.5f) < 0.001f)
+        assertEquals(50, half.percent)
+
+        // Warning threshold
+        val warn = UsageProgressPolicy.compute(usedSeconds = 3000, limitSeconds = 3600, warningThresholdSeconds = 600)
+        assertEquals(UsageProgressStatus.WARNING, warn.status)
+        assertEquals(600, warn.remainingSeconds)
+        assertEquals(83, warn.percent)
+
+        // 59m59s / 60m -> never 100% while remaining > 0
+        val almost = UsageProgressPolicy.compute(usedSeconds = 3599, limitSeconds = 3600, warningThresholdSeconds = 600)
+        assertEquals(UsageProgressStatus.WARNING, almost.status)
+        assertEquals(99, almost.percent)
+        assertEquals(1, almost.remainingSeconds)
+        assertTrue(almost.fraction > 0.99f && almost.fraction < 1f)
+
+        // Blocked at exact limit & over-limit clamped
+        val exact = UsageProgressPolicy.compute(usedSeconds = 3600, limitSeconds = 3600)
+        assertEquals(UsageProgressStatus.BLOCKED, exact.status)
+        assertEquals(1f, exact.fraction)
+        assertEquals(100, exact.percent)
+        assertEquals(0, exact.remainingSeconds)
+
+        val over = UsageProgressPolicy.compute(usedSeconds = 5400, limitSeconds = 3600)
+        assertEquals(UsageProgressStatus.BLOCKED, over.status)
+        assertEquals(1f, over.fraction)
+        assertEquals(100, over.percent)
+        assertEquals(0, over.remainingSeconds)
+
+        // Zero-blocked (limit = 0)
+        val zeroBlocked = UsageProgressPolicy.compute(usedSeconds = 0, limitSeconds = 0)
+        assertEquals(UsageProgressStatus.BLOCKED, zeroBlocked.status)
+        assertEquals(1f, zeroBlocked.fraction)
+        assertEquals(100, zeroBlocked.percent)
+        assertEquals(0, zeroBlocked.remainingSeconds)
+
+        // End-to-end across total, device, category, and app with Round 28 exemptions (exempt time never dilutes progress)
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "phone")
+        cfg = ConfigMutations.updateGlobalLimit(cfg, 60, 1100L, "phone")
+        cfg = ConfigMutations.updateDeviceDefaultLimit(cfg, 60, emptyMap(), 1200L, "phone")
+        cfg = ConfigMutations.updateGlobalExemptions(cfg, setOf("film"), emptySet(), 1300L, "phone")
+        cfg = ConfigMutations.updateDeviceDefaultExemptions(cfg, setOf("film"), emptySet(), 1400L, "phone")
+        cfg = ConfigMutations.setAppExemptions(cfg, "com.roblox.client", exemptFromCategory = true, nowMs = 1500L, deviceId = "phone")
+        cfg = ConfigMutations.setAppOverride(cfg, "com.epicgames.fortnite", 40, 1600L, "phone")
+
+        val remote = RemoteTotals(
+            dayKey = day,
+            byPackageSeconds = mapOf(
+                "com.netflix.mediaclient" to 20 * 60, // exempt from global & device
+                "com.epicgames.fortnite" to 20 * 60,  // counted everywhere
+                "com.roblox.client" to 10 * 60        // exempt from category, counted in global & device
+            ),
+            byDeviceSeconds = mapOf("phone" to 50 * 60),
+            byDevicePackageSeconds = mapOf(
+                "phone" to mapOf(
+                    "com.netflix.mediaclient" to 20 * 60,
+                    "com.epicgames.fortnite" to 20 * 60,
+                    "com.roblox.client" to 10 * 60
+                )
+            )
+        )
+        val sum = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, remote, emptyList(), "phone")
+        val totalProg = UsageProgressPolicy.compute(sum.globalCountedSeconds, sum.globalLimitSeconds)
+        val devProg = UsageProgressPolicy.compute(sum.currentDeviceCountedSeconds, sum.currentDeviceLimitSeconds)
+        val giochi = sum.byCategory["giochi"]!!
+        val catProg = UsageProgressPolicy.compute(giochi.countedSeconds, giochi.limitSeconds)
+        val fn = sum.byPackage["com.epicgames.fortnite"]!!
+        val appProg = UsageProgressPolicy.compute(fn.usedSeconds, fn.limitSeconds)
+
+        // 30m counted / 60m limit = 50% (NOT diluted by 20m exempt Netflix)
+        assertEquals(50, totalProg.percent)
+        assertTrue(kotlin.math.abs(totalProg.fraction - 0.5f) < 0.001f)
+        assertEquals(50, devProg.percent)
+        // Giochi: 20m counted / 60m limit (testConfigWithLimits has giochi=60m) = 33% (NOT inflated by 10m exempt Roblox)
+        assertEquals(20 * 60, giochi.countedSeconds)
+        assertEquals(30 * 60, giochi.usedSeconds)
+        assertEquals(33, catProg.percent)
+        // Fortnite override: 20m / 40m = 50%
+        assertEquals(50, appProg.percent)
+    }
+
+    @Test
+    fun round30RealtimePendingDeltaAdvancesProportionallyWithoutDoubleCount() {
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "phone")
+        cfg = ConfigMutations.updateGlobalLimit(cfg, 10, 1100L, "phone") // 600s
+        cfg = ConfigMutations.updateDeviceDefaultLimit(cfg, 10, emptyMap(), 1200L, "phone") // 600s
+        cfg = ConfigMutations.setAppOverride(cfg, "com.epicgames.fortnite", 5, 1300L, "phone") // 300s
+
+        val acc = UsageAccumulator(initialElapsedMs = 0L)
+        acc.account(nowElapsedMs = 0L, activePackage = "com.epicgames.fortnite", activeDayKey = day, isManaged = true, categoryId = "giochi")
+        // Advance 10s in 2s ticks before flush
+        for (t in 1..5) {
+            acc.account(nowElapsedMs = t * 2_000L, activePackage = "com.epicgames.fortnite", activeDayKey = day, isManaged = true, categoryId = "giochi")
+        }
+        val preview10 = acc.pendingDeltaPreview(nowWallMs = 10_000L)!!
+        assertEquals(10, preview10.seconds)
+
+        val sumLive = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, null, listOf(preview10), "phone")
+        val progLiveGlobal = UsageProgressPolicy.compute(sumLive.globalCountedSeconds, sumLive.globalLimitSeconds)
+        val progLiveApp = UsageProgressPolicy.compute(sumLive.byPackage["com.epicgames.fortnite"]!!.usedSeconds, sumLive.byPackage["com.epicgames.fortnite"]!!.limitSeconds)
+        assertEquals(10, sumLive.globalCountedSeconds)
+        assertEquals(10, sumLive.currentDeviceCountedSeconds)
+        assertEquals(10, sumLive.byCategory["giochi"]!!.countedSeconds)
+        assertEquals(10, sumLive.byPackage["com.epicgames.fortnite"]!!.usedSeconds)
+        assertTrue(progLiveGlobal.fraction > 0.01f)
+        assertTrue(progLiveApp.fraction > 0.03f)
+
+        // Advance another 5s (total 15s) and flush atomically into deltas + new pendingDeltaPreview
+        acc.account(nowElapsedMs = 15_000L, activePackage = "com.epicgames.fortnite", activeDayKey = day, isManaged = true, categoryId = "giochi")
+        val flushed = acc.flushIfReady(minWholeSeconds = 5, nowWallMs = 15_000L, force = false)!!
+        val nextPreview = acc.pendingDeltaPreview(nowWallMs = 15_000L)
+        assertEquals(15, flushed.seconds)
+        assertNull(nextPreview)
+
+        val unsyncedAfterFlush = listOfNotNull(flushed, nextPreview)
+        val sumAfterFlush = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, null, unsyncedAfterFlush, "phone")
+        assertEquals(15, sumAfterFlush.globalCountedSeconds)
+        assertEquals(15, sumAfterFlush.currentDeviceCountedSeconds)
+        assertEquals(15, sumAfterFlush.byCategory["giochi"]!!.countedSeconds)
+        assertEquals(15, sumAfterFlush.byPackage["com.epicgames.fortnite"]!!.usedSeconds)
+    }
+
+    @Test
+    fun round30WidgetFormatterRestoredLayoutAndNoGapBarRegression() {
+        var cfg = testConfigWithLimits(nowMs = 1000L, deviceId = "pixel")
+        cfg = ConfigMutations.updateGlobalLimit(cfg, 60, 1100L, "pixel")
+        cfg = ConfigMutations.updateDeviceDefaultLimit(cfg, 60, emptyMap(), 1200L, "pixel")
+        cfg = ConfigMutations.updateGlobalExemptions(cfg, setOf("film"), emptySet(), 1300L, "pixel")
+        cfg = ConfigMutations.updateDeviceDefaultExemptions(cfg, setOf("film"), emptySet(), 1400L, "pixel")
+        cfg = ConfigMutations.setAppExemptions(cfg, "com.roblox.client", exemptFromCategory = true, nowMs = 1500L, deviceId = "pixel")
+
+        val remote = RemoteTotals(
+            dayKey = day,
+            byPackageSeconds = mapOf(
+                "com.netflix.mediaclient" to 30 * 60, // exempt from global & device
+                "com.epicgames.fortnite" to 20 * 60,  // counted in giochi
+                "com.roblox.client" to 10 * 60        // exempt from giochi, counted in global & device
+            ),
+            byDeviceSeconds = mapOf("pixel" to 60 * 60),
+            byDevicePackageSeconds = mapOf(
+                "pixel" to mapOf(
+                    "com.netflix.mediaclient" to 30 * 60,
+                    "com.epicgames.fortnite" to 20 * 60,
+                    "com.roblox.client" to 10 * 60
+                )
+            )
+        )
+        val summary = LimitEngine.computeEffectiveTotals(cfg, day, wednesday, remote, emptyList(), "pixel")
+        val model = WidgetFormatter.buildModel(
+            childName = "Profilo",
+            config = cfg,
+            summary = summary,
+            isFirstRunCompleted = true,
+            isPaired = true,
+            isOffline = false,
+            updatedTimeHm = "17:00",
+            devices = listOf(it.mereu.tempofamiglia.domain.DeviceInfo("pixel", "Pixel", role = DeviceRole.CHILD)),
+            currentDeviceId = "pixel",
+            currentDeviceName = "Pixel",
+            dayKey = day,
+            dayOfWeek = wednesday,
+            sizeTier = WidgetSizeTier.LARGE
+        )
+
+        // Total: 30m counted / 60m = 50%
+        assertEquals(50, model.totalSection.progressPercent)
+        assertFalse(model.totalSection.isBlocked)
+
+        // Device: 30m counted / 60m = 50%
+        val devRow = model.deviceRows.first()
+        assertEquals(50, devRow.progressPercent)
+        assertFalse(devRow.isBlocked)
+
+        // Category Giochi: uses countedSeconds (20m) / 60m = 33% (fixes v1.23 usedSeconds bug!)
+        val giochiRow = model.rows.first { it.name == "Giochi" }
+        assertEquals(33, giochiRow.progressPercent)
+        assertTrue(giochiRow.timeLabel.contains("20m / 1h"))
+
+        // Category Film (limit 3h): 30m / 180m = 17%
+        val filmRow = model.rows.first { it.name == "Film" }
+        assertEquals(17, filmRow.progressPercent)
+
+        // Unlimited category with usage -> 15% stub; without usage -> 0%
+        val unlimFilmRule = cfg.categories.first { it.id == "film" }.copy(dailyLimitMinutes = null)
+        val unlimCfg = ConfigMutations.upsertCategory(cfg, unlimFilmRule, 2000L, "pixel")
+        val unlimSummary = LimitEngine.computeEffectiveTotals(unlimCfg, day, wednesday, remote, emptyList(), "pixel")
+        val unlimModel = WidgetFormatter.buildModel(
+            childName = "Profilo",
+            config = unlimCfg,
+            summary = unlimSummary,
+            isFirstRunCompleted = true,
+            isPaired = true,
+            isOffline = false,
+            updatedTimeHm = "17:01",
+            sizeTier = WidgetSizeTier.LARGE
+        )
+        assertEquals(15, unlimModel.rows.first { it.name == "Film" }.progressPercent)
+
+        val emptyUnlimSummary = LimitEngine.computeEffectiveTotals(unlimCfg, day, wednesday, null, emptyList(), "pixel")
+        val emptyUnlimModel = WidgetFormatter.buildModel(
+            childName = "Profilo",
+            config = unlimCfg,
+            summary = emptyUnlimSummary,
+            isFirstRunCompleted = true,
+            isPaired = true,
+            isOffline = false,
+            updatedTimeHm = "17:02",
+            sizeTier = WidgetSizeTier.LARGE
+        )
+        assertEquals(0, emptyUnlimModel.rows.first { it.name == "Film" }.progressPercent)
+
+        // Verify source files guard against regression of gap bug & Round 29 segmented bars
+        val srcRoot = listOf(File("android/app/src/main"), File("app/src/main")).firstOrNull { it.isDirectory }
+            ?: throw AssertionError("Cartella src/main non trovata")
+        val commonComponents = File(srcRoot, "java/it/mereu/tempofamiglia/ui/components/CommonComponents.kt").readText(Charsets.UTF_8)
+        val barFn = commonComponents.substringAfter("fun HorizontalUsageBar").substringBefore("\n@Composable")
+        assertTrue(barFn.contains("Canvas"))
+        assertFalse(barFn.contains("LinearProgressIndicator"))
+        assertFalse(commonComponents.contains("fun UsageLimitBar"))
+
+        val widgetXml = File(srcRoot, "res/layout/widget_tempo_famiglia.xml").readText(Charsets.UTF_8)
+        assertTrue(widgetXml.contains("<ProgressBar"))
+        assertTrue(widgetXml.contains("@drawable/widget_progress_bar"))
+        assertFalse(widgetXml.contains("widget_total_legend"))
+        assertFalse(widgetXml.contains("widget_dev_1_detail"))
+        assertFalse(widgetXml.contains("widget_row_1_detail"))
+    }
+
+    @Test
+    fun round31ChartScaleProportionalAndNoGhostColumn() {
+        assertEquals(600, StatsEngine.niceYAxisMaxSeconds(0))
+        assertEquals(120, StatsEngine.niceYAxisMaxSeconds(30))
+        assertEquals(240, StatsEngine.niceYAxisMaxSeconds(180))
+        assertEquals(360, StatsEngine.niceYAxisMaxSeconds(300))
+        assertEquals(600, StatsEngine.niceYAxisMaxSeconds(600))
+        assertEquals(1200, StatsEngine.niceYAxisMaxSeconds(900))
+        assertEquals(1800, StatsEngine.niceYAxisMaxSeconds(1500))
+        assertEquals(3600, StatsEngine.niceYAxisMaxSeconds(2500))
+        assertEquals(10800, StatsEngine.niceYAxisMaxSeconds(8000))
+        assertEquals(100800, StatsEngine.niceYAxisMaxSeconds(90000))
+
+        // Every yAxisMax / 2 is an exact whole minute
+        val samples = listOf(0, 30, 180, 300, 600, 900, 1500, 2500, 8000, 90000)
+        for (s in samples) {
+            val max = StatsEngine.niceYAxisMaxSeconds(s)
+            assertEquals(0, (max / 2) % 60)
+        }
+
+        // 3m (180s) on its own nice axis (4m = 240s) is 75%, never 10% on 30m
+        assertTrue(kotlin.math.abs(StatsEngine.barHeightFraction(180, StatsEngine.niceYAxisMaxSeconds(180)) - 0.75f) < 0.001f)
+        // Exact proportionality
+        assertTrue(kotlin.math.abs(StatsEngine.barHeightFraction(180, 600) - 0.30f) < 0.001f)
+        assertTrue(kotlin.math.abs(StatsEngine.barHeightFraction(600, 600) - 1.0f) < 0.001f)
+        assertEquals(0f, StatsEngine.barHeightFraction(0, 600))
+
+        // Verify StatsCharts.kt has no full-height ghost selection column
+        val srcRoot = listOf(File("android/app/src/main"), File("app/src/main")).firstOrNull { it.isDirectory }
+            ?: throw AssertionError("Cartella src/main non trovata")
+        val statsCharts = File(srcRoot, "java/it/mereu/tempofamiglia/ui/components/StatsCharts.kt").readText(Charsets.UTF_8)
+        assertFalse(statsCharts.contains("scrubLineColor"))
+        assertFalse(statsCharts.contains("Size(slotW, h)"))
+    }
+
+    @Test
+    fun round31ChartDayLabelsCompleteNotTruncated() {
+        assertEquals("Oggi", StatsEngine.formatChartDayLabel("2026-12-25", "2026-12-25", "Oggi", "Ieri"))
+        assertEquals("Ieri", StatsEngine.formatChartDayLabel("2026-12-24", "2026-12-25", "Oggi", "Ieri"))
+        assertEquals("23/12", StatsEngine.formatChartDayLabel("2026-12-23", "2026-12-25", "Oggi", "Ieri"))
+
+        assertEquals("Today", StatsEngine.formatChartDayLabel("2026-12-25", "2026-12-25", "Today", "Yesterday"))
+        assertEquals("24/12", StatsEngine.formatChartDayLabel("2026-12-24", "2026-12-25", "Today", "Yesterday"))
+        assertEquals("23/12", StatsEngine.formatChartDayLabel("2026-12-23", "2026-12-25", "Today", "Yesterday"))
+
+        val resDir = listOf(File("android/app/src/main/res"), File("app/src/main/res")).firstOrNull { it.isDirectory }
+            ?: throw AssertionError("Cartella res non trovata")
+        fun parseStrings(file: File): Map<String, String> {
+            val content = file.readText(Charsets.UTF_8)
+            val re = Regex("""<string\s+name="([^"]+)"[^>]*>(.*?)</string>""", setOf(RegexOption.DOT_MATCHES_ALL))
+            return re.findAll(content).associate { it.groupValues[1] to it.groupValues[2] }
+        }
+        val itMap = parseStrings(File(resDir, "values/strings.xml"))
+        val enMap = parseStrings(File(resDir, "values-en/strings.xml"))
+        assertFalse(itMap["common_today_short"] == "Ogg")
+        assertFalse(itMap["common_yesterday_short"] == "Ier")
+        assertFalse(enMap["common_today_short"] == "Tod")
+        assertFalse(enMap["common_yesterday_short"] == "Yes")
+        assertEquals("Oggi", itMap["common_today_short"])
+        assertEquals("Ieri", itMap["common_yesterday_short"])
+        assertEquals("Today", enMap["common_today_short"])
+        assertEquals("Yesterday", enMap["common_yesterday_short"])
+    }
+
+    @Test
+    fun round31SectionHeaderContrastLightAndDark() {
+        fun relativeLuminance(hex: String): Double {
+            val clean = hex.removePrefix("#")
+            val r = clean.substring(0, 2).toInt(16) / 255.0
+            val g = clean.substring(2, 4).toInt(16) / 255.0
+            val b = clean.substring(4, 6).toInt(16) / 255.0
+            fun lin(c: Double) = if (c <= 0.03928) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+            return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        }
+        fun contrastRatio(a: String, b: String): Double {
+            val l1 = relativeLuminance(a)
+            val l2 = relativeLuminance(b)
+            return (maxOf(l1, l2) + 0.05) / (minOf(l1, l2) + 0.05)
+        }
+        fun extractColor(block: String, key: String): String {
+            val m = Regex("""\b$key\s*=\s*Color\(0xFF([0-9A-Fa-f]{6})\)""").find(block)
+                ?: throw AssertionError("Colore $key non trovato")
+            return "#" + m.groupValues[1]
+        }
+
+        val srcRoot = listOf(File("android/app/src/main"), File("app/src/main")).firstOrNull { it.isDirectory }
+            ?: throw AssertionError("Cartella src/main non trovata")
+        val themeText = File(srcRoot, "java/it/mereu/tempofamiglia/ui/theme/Theme.kt").readText(Charsets.UTF_8)
+        val lightExt = themeText.substringAfter("private val LightExtendedColors").substringBefore("private val DarkExtendedColors")
+        val darkExt = themeText.substringAfter("private val DarkExtendedColors").substringBefore("val LocalTempoExtendedColors")
+        val lightScheme = themeText.substringAfter("private val TempoLightColorScheme").substringBefore("private val TempoDarkColorScheme")
+        val darkScheme = themeText.substringAfter("private val TempoDarkColorScheme").substringBefore("private val TempoTypography")
+
+        val lightBg = extractColor(lightScheme, "background")
+        val lightCard = extractColor(lightExt, "cardContainer")
+        val lightHeader = extractColor(lightExt, "sectionHeaderText")
+        assertTrue(contrastRatio(lightBg, lightHeader) >= 4.5)
+        assertTrue(contrastRatio(lightCard, lightHeader) >= 4.5)
+        assertTrue(contrastRatio(lightBg, lightHeader) >= 10.0)
+        assertTrue(contrastRatio(lightCard, lightHeader) >= 10.0)
+
+        val darkBg = extractColor(darkScheme, "background")
+        val darkCard = extractColor(darkExt, "cardContainer")
+        val darkHeader = extractColor(darkExt, "sectionHeaderText")
+        assertTrue(contrastRatio(darkBg, darkHeader) >= 4.5)
+        assertTrue(contrastRatio(darkCard, darkHeader) >= 4.5)
+        assertTrue(contrastRatio(darkBg, darkHeader) >= 10.0)
+        assertTrue(contrastRatio(darkCard, darkHeader) >= 10.0)
+
+        val commonComponents = File(srcRoot, "java/it/mereu/tempofamiglia/ui/components/CommonComponents.kt").readText(Charsets.UTF_8)
+        val sectionFn = commonComponents.substringAfter("fun SectionHeader").substringBefore("\n@Composable")
+        assertTrue(sectionFn.contains("TempoTheme.extended.sectionHeaderText"))
+        assertTrue(sectionFn.contains("heading()"))
+
+        val lightThemeXml = File(srcRoot, "res/values/themes.xml").readText(Charsets.UTF_8)
+        val nightThemeXml = File(srcRoot, "res/values-night/themes.xml").readText(Charsets.UTF_8)
+        assertTrue(lightThemeXml.contains("android:forceDarkAllowed"))
+        assertTrue(lightThemeXml.contains("false"))
+        assertTrue(nightThemeXml.contains("android:forceDarkAllowed"))
+        assertTrue(nightThemeXml.contains("false"))
+    }
+
+    @Test
+    fun round31CategoryDeviceBarAndCoherentDayNumbers() {
+        val cfg = SeedDefaults.defaultConfig(deviceId = "pixel9")
+        val today = "2026-12-25"
+        val records = listOf(
+            it.mereu.tempofamiglia.domain.DailyUsageRecord(today, "pixel9", "com.google.android.youtube", "intrattenimento", 180),
+            it.mereu.tempofamiglia.domain.DailyUsageRecord(today, "pixel9", "com.roblox.client", "giochi", 120)
+        )
+        val report = StatsEngine.buildLocalStatsReport(
+            records = records,
+            unsyncedDeltas = emptyList(),
+            config = cfg,
+            deviceId = "pixel9",
+            deviceName = "Pixel 9",
+            todayKey = today,
+            period = StatsPeriod.DAYS_7
+        )
+        assertEquals(300, report.byDevice["pixel9"]!!.totalSeconds)
+        assertEquals(180, report.byCategory["intrattenimento"]!!.byDevice["pixel9"])
+
+        val catPoints = StatsEngine.buildCategoryChartPoints(report, "intrattenimento")
+        val todayPt = catPoints.last()
+        assertEquals(180, todayPt.totalSeconds)
+        assertEquals(180, todayPt.byCategory["intrattenimento"])
+        assertEquals(180, todayPt.byDevice["pixel9"])
+        assertNotEquals(300, todayPt.byDevice["pixel9"])
+
+        // Legacy fallback (without records) must NOT expose unfiltered device total (300)
+        val legacyPoints = StatsEngine.buildCategoryChartPoints(report.copy(records = emptyList()), "intrattenimento")
+        assertEquals(180, legacyPoints.last().byDevice["pixel9"])
+        assertNotEquals(300, legacyPoints.last().byDevice["pixel9"])
+
+        // App chart points stay aligned to app seconds (180)
+        val appPoints = StatsEngine.buildAppChartPoints(report, "com.google.android.youtube")
+        assertEquals(180, appPoints.last().totalSeconds)
+        assertEquals(180, appPoints.last().byDevice["pixel9"])
+
+        // 1) Category limit 1h/day over 7d = 7h (25200s): 3m -> PERIOD_LIMIT, < 2%
+        val barCatLimit = StatsEngine.computeCategoryDeviceBar(
+            deviceCategorySeconds = 180,
+            categoryPeriodTotalSeconds = 180,
+            deviceCount = 1,
+            categoryPeriodLimitSeconds = 25200,
+            devicePeriodLimitSeconds = null,
+            devicePeriodTotalSeconds = 300
+        )
+        assertEquals(BreakdownBarReference.PERIOD_LIMIT, barCatLimit.referenceType)
+        assertTrue(barCatLimit.fraction < 0.02f)
+
+        // 2) Unlimited category, 1 device, device total 5m (300s): 3m -> DEVICE_TOTAL_SHARE, 60%
+        val barDevShare = StatsEngine.computeCategoryDeviceBar(
+            deviceCategorySeconds = 180,
+            categoryPeriodTotalSeconds = 180,
+            deviceCount = 1,
+            categoryPeriodLimitSeconds = null,
+            devicePeriodLimitSeconds = null,
+            devicePeriodTotalSeconds = 300
+        )
+        assertEquals(BreakdownBarReference.DEVICE_TOTAL_SHARE, barDevShare.referenceType)
+        assertTrue(kotlin.math.abs(barDevShare.fraction - 0.60f) < 0.001f)
+        assertEquals(60, barDevShare.percent)
+
+        // 3) Unlimited category, 2 devices (3m and 7m): CATEGORY_SHARE 30% and 70%
+        val barMultiA = StatsEngine.computeCategoryDeviceBar(180, 600, 2, null, null, 300)
+        val barMultiB = StatsEngine.computeCategoryDeviceBar(420, 600, 2, null, null, 500)
+        assertEquals(BreakdownBarReference.CATEGORY_SHARE, barMultiA.referenceType)
+        assertEquals(BreakdownBarReference.CATEGORY_SHARE, barMultiB.referenceType)
+        assertTrue(kotlin.math.abs(barMultiA.fraction - 0.30f) < 0.001f)
+        assertTrue(kotlin.math.abs(barMultiB.fraction - 0.70f) < 0.001f)
+
+        // 4) Unlimited category, 1 device with device limit 2h/day over 7d (50400s): DEVICE_PERIOD_LIMIT, < 1%
+        val barDevLimit = StatsEngine.computeCategoryDeviceBar(180, 180, 1, null, 50400, 180)
+        assertEquals(BreakdownBarReference.DEVICE_PERIOD_LIMIT, barDevLimit.referenceType)
+        assertTrue(barDevLimit.fraction < 0.01f)
+
+        // 5) Everything unlimited, 1 device only 3m: UNLIMITED_NO_LIMIT, stub 15% (never 100%)
+        val barUnlimOnly = StatsEngine.computeCategoryDeviceBar(180, 180, 1, null, null, 180)
+        assertEquals(BreakdownBarReference.UNLIMITED_NO_LIMIT, barUnlimOnly.referenceType)
+        assertTrue(kotlin.math.abs(barUnlimOnly.fraction - 0.15f) < 0.001f)
+        assertNull(barUnlimOnly.percent)
+    }
+
+    @Test
+    fun round31StringsItEnConsistent() {
+        val resDir = listOf(File("android/app/src/main/res"), File("app/src/main/res")).firstOrNull { it.isDirectory }
+            ?: throw AssertionError("Cartella res non trovata")
+        fun parseStrings(file: File): Map<String, String> {
+            val content = file.readText(Charsets.UTF_8)
+            val re = Regex("""<string\s+name="([^"]+)"[^>]*>(.*?)</string>""", setOf(RegexOption.DOT_MATCHES_ALL))
+            return re.findAll(content).associate { it.groupValues[1] to it.groupValues[2] }
+        }
+        val itMap = parseStrings(File(resDir, "values/strings.xml"))
+        val enMap = parseStrings(File(resDir, "values-en/strings.xml"))
+        val requiredKeys = listOf(
+            "stats_bar_ref_cat_limit",
+            "stats_bar_ref_cat_limit_blocked",
+            "stats_bar_ref_dev_limit",
+            "stats_bar_ref_dev_limit_blocked",
+            "stats_bar_ref_cat_share",
+            "stats_bar_ref_dev_total_share",
+            "stats_bar_ref_dev_cat_share",
+            "stats_bar_ref_unlimited_cat_only",
+            "stats_bar_ref_unlimited_dev_only"
+        )
+        val placeholderRe = Regex("""%\d+\$[sd]""")
+        for (key in requiredKeys) {
+            val itVal = itMap[key]
+            val enVal = enMap[key]
+            assertTrue(!itVal.isNullOrBlank())
+            assertTrue(!enVal.isNullOrBlank())
+            val itPh = placeholderRe.findAll(itVal!!).map { it.value }.toSet()
+            val enPh = placeholderRe.findAll(enVal!!).map { it.value }.toSet()
+            assertEquals(itPh, enPh)
+        }
+    }
+
+    @Test
+    fun round32SectionHeaderVisibilityAndScaffoldContrast() {
+        val srcRoot = listOf(File("android/app/src/main"), File("app/src/main")).firstOrNull { it.isDirectory }
+            ?: throw AssertionError("Cartella src/main non trovata")
+
+        val mainActivity = File(srcRoot, "java/it/mereu/tempofamiglia/MainActivity.kt").readText(Charsets.UTF_8)
+        assertTrue(mainActivity.contains("isForceDarkAllowed = false"))
+
+        val themeText = File(srcRoot, "java/it/mereu/tempofamiglia/ui/theme/Theme.kt").readText(Charsets.UTF_8)
+        assertTrue(themeText.contains("LocalContentColor provides colorScheme.onBackground"))
+
+        val commonComponents = File(srcRoot, "java/it/mereu/tempofamiglia/ui/components/CommonComponents.kt").readText(Charsets.UTF_8)
+        val sectionFn = commonComponents.substringAfter("fun SectionHeader").substringBefore("\n@Composable")
+        assertTrue(sectionFn.contains("luminance()"))
+        assertTrue(sectionFn.contains("LocalContentColor provides titleColor"))
+        assertTrue(sectionFn.contains("TempoTheme.extended.sectionHeaderText"))
+        assertTrue(sectionFn.contains("color = titleColor"))
+        assertTrue(sectionFn.contains("style = MaterialTheme.typography.titleMedium.copy"))
+        assertTrue(sectionFn.contains("heading()"))
+
+        val statsDetail = File(srcRoot, "java/it/mereu/tempofamiglia/ui/screens/StatsDetailView.kt").readText(Charsets.UTF_8)
+        assertTrue(statsDetail.contains(".background(MaterialTheme.colorScheme.background)"))
+        assertTrue(statsDetail.contains("headlineColor = MaterialTheme.colorScheme.onSurface"))
+
+        val scaffoldFiles = listOf(
+            "java/it/mereu/tempofamiglia/ui/TempoFamigliaApp.kt",
+            "java/it/mereu/tempofamiglia/ui/screens/TodayScreen.kt",
+            "java/it/mereu/tempofamiglia/ui/screens/StatsDetailView.kt",
+            "java/it/mereu/tempofamiglia/ui/screens/ControlsScreen.kt",
+            "java/it/mereu/tempofamiglia/ui/screens/ControlsDetailScreen.kt",
+            "java/it/mereu/tempofamiglia/ui/screens/AppsScreen.kt",
+            "java/it/mereu/tempofamiglia/ui/screens/DevicesScreen.kt",
+            "java/it/mereu/tempofamiglia/ui/screens/OnboardingScreen.kt",
+            "java/it/mereu/tempofamiglia/ui/screens/GroupChooserScreen.kt"
+        )
+        for (relPath in scaffoldFiles) {
+            val content = File(srcRoot, relPath).readText(Charsets.UTF_8)
+            assertTrue(content.contains("contentColor = MaterialTheme.colorScheme.onBackground"))
+        }
+    }
+
+    @Test
+    fun round32PeriodLimitDenominatorLabelsAndMath() {
+        val baseCfg = SeedDefaults.defaultConfig(deviceId = "pixel9")
+        val catUniform = CategoryRule(
+            id = "intrattenimento",
+            name = "Intrattenimento",
+            enabled = true,
+            dailyLimitMinutes = 25,
+            packages = listOf("com.google.android.youtube")
+        )
+        val cfgUniform = baseCfg.copy(categories = listOf(catUniform))
+        val days7 = StatsEngine.lastDayKeys("2026-12-25", 7)
+
+        // 25m * 7 = 175m = 2h 55m (10500s) uniform daily limit
+        val sum7 = StatsEngine.computeCategoryPeriodLimitSummary(catUniform, cfgUniform, days7)!!
+        assertEquals(10500, sum7.totalLimitSeconds)
+        assertEquals(7, sum7.periodDays)
+        assertEquals(1500, sum7.uniformDailyLimitSeconds)
+        assertEquals("2h 55m", LimitEngine.formatDuration(sum7.totalLimitSeconds))
+        assertEquals("25m", LimitEngine.formatDuration(sum7.uniformDailyLimitSeconds!!))
+
+        // 3m (180s) / 2h 55m (10500s) = 1.71% -> rounds to 2%
+        val bar7 = StatsEngine.computeCategoryDeviceBar(
+            deviceCategorySeconds = 180,
+            categoryPeriodTotalSeconds = 180,
+            deviceCount = 1,
+            categoryPeriodLimitSeconds = sum7.totalLimitSeconds,
+            devicePeriodLimitSeconds = null,
+            devicePeriodTotalSeconds = 180,
+            periodDays = sum7.periodDays,
+            uniformDailyLimitSeconds = sum7.uniformDailyLimitSeconds
+        )
+        assertEquals(BreakdownBarReference.PERIOD_LIMIT, bar7.referenceType)
+        assertEquals(2, bar7.percent)
+        assertEquals(7, bar7.periodDays)
+        assertEquals(1500, bar7.uniformDailyLimitSeconds)
+
+        // Varying per-day limits -> uniformDailyLimitSeconds must be null
+        val catVarying = catUniform.copy(perDayLimits = mapOf(6 to 40, 7 to 40)) // weekend higher
+        val cfgVarying = baseCfg.copy(categories = listOf(catVarying))
+        val sumVarying = StatsEngine.computeCategoryPeriodLimitSummary(catVarying, cfgVarying, days7)!!
+        assertEquals(7, sumVarying.periodDays)
+        assertNull(sumVarying.uniformDailyLimitSeconds)
+
+        // 1-day period
+        val sum1 = StatsEngine.computeCategoryPeriodLimitSummary(catUniform, cfgUniform, listOf("2026-12-25"))!!
+        assertEquals(1500, sum1.totalLimitSeconds)
+        assertEquals(1, sum1.periodDays)
+        assertEquals(1500, sum1.uniformDailyLimitSeconds)
+
+        // Device period limit summary
+        val cfgDevLimit = baseCfg.copy(deviceDailyLimitMinutes = 30)
+        val devSum7 = StatsEngine.computeDevicePeriodLimitSummary("pixel9", cfgDevLimit, days7)!!
+        assertEquals(12600, devSum7.totalLimitSeconds)
+        assertEquals(7, devSum7.periodDays)
+        assertEquals(1800, devSum7.uniformDailyLimitSeconds)
+
+        // Strings IT & EN placeholder parity and clear period wording
+        val resDir = listOf(File("android/app/src/main/res"), File("app/src/main/res")).firstOrNull { it.isDirectory }
+            ?: throw AssertionError("Cartella res non trovata")
+        fun parseStrings(file: File): Map<String, String> {
+            val content = file.readText(Charsets.UTF_8)
+            val re = Regex("""<string\s+name="([^"]+)"[^>]*>(.*?)</string>""", setOf(RegexOption.DOT_MATCHES_ALL))
+            return re.findAll(content).associate { it.groupValues[1] to it.groupValues[2] }
+        }
+        val itMap = parseStrings(File(resDir, "values/strings.xml"))
+        val enMap = parseStrings(File(resDir, "values-en/strings.xml"))
+        val newKeys = listOf(
+            "stats_bar_ref_cat_limit",
+            "stats_bar_ref_cat_limit_daily",
+            "stats_bar_ref_cat_limit_1d",
+            "stats_bar_ref_dev_limit",
+            "stats_bar_ref_dev_limit_daily",
+            "stats_bar_ref_dev_limit_1d"
+        )
+        val placeholderRe = Regex("""%\d+\$[sd]""")
+        for (key in newKeys) {
+            val itVal = itMap[key]
+            val enVal = enMap[key]
+            assertTrue(!itVal.isNullOrBlank())
+            assertTrue(!enVal.isNullOrBlank())
+            val itPh = placeholderRe.findAll(itVal!!).map { it.value }.toSet()
+            val enPh = placeholderRe.findAll(enVal!!).map { it.value }.toSet()
+            assertEquals(itPh, enPh)
+        }
+        assertTrue(itMap["stats_bar_ref_cat_limit"]!!.contains("giorni"))
+        assertTrue(itMap["stats_bar_ref_cat_limit_daily"]!!.contains("/giorno"))
+        assertTrue(enMap["stats_bar_ref_cat_limit"]!!.contains("-day"))
+        assertTrue(enMap["stats_bar_ref_cat_limit_daily"]!!.contains("/day"))
+    }
+
+    @Test
+    fun round32DayBoundaryAttributionEuropeRomeAndLiveDeltas() {
+        // Winter CET (UTC+1): 22:59:59Z -> 23:59:59 Rome (2026-12-24); 23:00:00Z -> 00:00:00 Rome (2026-12-25)
+        assertEquals("2026-12-24", StatsEngine.romeDayKeyForEpochMs(java.time.Instant.parse("2026-12-24T22:59:59Z").toEpochMilli()))
+        assertEquals("2026-12-25", StatsEngine.romeDayKeyForEpochMs(java.time.Instant.parse("2026-12-24T23:00:00Z").toEpochMilli()))
+        // Summer CEST (UTC+2): 21:59:59Z -> 23:59:59 Rome (2026-07-10); 22:00:00Z -> 00:00:00 Rome (2026-07-11)
+        assertEquals("2026-07-10", StatsEngine.romeDayKeyForEpochMs(java.time.Instant.parse("2026-07-10T21:59:59Z").toEpochMilli()))
+        assertEquals("2026-07-11", StatsEngine.romeDayKeyForEpochMs(java.time.Instant.parse("2026-07-10T22:00:00Z").toEpochMilli()))
+
+        // UsageAccumulator sub-second remainder across midnight must NOT leak today's time into yesterday
+        val acc = UsageAccumulator(initialElapsedMs = 0L)
+        acc.account(600L, "com.google.android.youtube", "2026-12-24", isManaged = true, categoryId = "intrattenimento")
+        assertEquals("2026-12-24", acc.accDayKey)
+        assertEquals(600L, acc.accumulatedMs)
+        // Day flips to 2026-12-25 while only 600ms (< 1s) accumulated on yesterday
+        acc.account(2_600L, "com.google.android.youtube", "2026-12-25", isManaged = true, categoryId = "intrattenimento")
+        assertEquals("2026-12-25", acc.accDayKey)
+        assertEquals(2_000L, acc.accumulatedMs)
+
+        // rolloverDayIfNeeded flushes yesterday's whole seconds cleanly and moves accumulator to today
+        val acc2 = UsageAccumulator(initialElapsedMs = 0L)
+        acc2.account(3_000L, "com.google.android.youtube", "2026-12-24", isManaged = true, categoryId = "intrattenimento")
+        val flushedYesterday = acc2.rolloverDayIfNeeded(
+            nowElapsedMs = 4_000L,
+            nextPackage = "com.google.android.youtube",
+            nextDayKey = "2026-12-25",
+            prevManaged = true,
+            nowWallMs = 10_000L,
+            nextCategoryId = "intrattenimento"
+        )
+        assertEquals("2026-12-24", flushedYesterday!!.dayKey)
+        assertEquals(4, flushedYesterday.seconds)
+        assertEquals("2026-12-25", acc2.accDayKey)
+        acc2.account(9_000L, "com.google.android.youtube", "2026-12-25", isManaged = true, categoryId = "intrattenimento")
+        val flushedToday = acc2.flushIfReady(minWholeSeconds = 1, nowWallMs = 15_000L, force = true)!!
+        assertEquals("2026-12-25", flushedToday.dayKey)
+        assertEquals(5, flushedToday.seconds)
+
+        // mergeCachedReportWithLiveUsage: stale cached report (todayKey = yesterday 2026-12-24)
+        // re-anchored to today (2026-12-25) with remoteTotals + unsynced local delta + pendingDelta, zero double count
+        val cfg = SeedDefaults.defaultConfig(deviceId = "pixel9")
+        val staleYesterday = StatsEngine.buildReportFromRecords(
+            records = listOf(
+                it.mereu.tempofamiglia.domain.DailyUsageRecord("2026-12-24", "pixel9", "com.google.android.youtube", "intrattenimento", 120)
+            ),
+            config = cfg,
+            deviceId = "pixel9",
+            deviceName = "Pixel 9",
+            todayKey = "2026-12-24",
+            fromKey = "2026-12-18",
+            toKey = "2026-12-24",
+            allTime = false,
+            isLocalOnly = false
+        )
+        val syncedTodayDelta = UsageDelta("d-synced", "2026-12-25", "com.google.android.youtube", 60, 1000L, synced = true, categoryId = "intrattenimento")
+        val unsyncedTodayDelta = UsageDelta("d-unsynced", "2026-12-25", "com.google.android.youtube", 90, 2000L, synced = false, categoryId = "intrattenimento")
+        val pendingTodayDelta = UsageDelta("in_flight", "2026-12-25", "com.google.android.youtube", 30, 3000L, synced = false, categoryId = "intrattenimento")
+        val remoteToday = RemoteTotals(
+            dayKey = "2026-12-25",
+            totalSeconds = 60,
+            byPackageSeconds = mapOf("com.google.android.youtube" to 60),
+            byDeviceSeconds = mapOf("pixel9" to 60),
+            byDevicePackageSeconds = mapOf("pixel9" to mapOf("com.google.android.youtube" to 60))
+        )
+
+        val mergedAll = StatsEngine.mergeCachedReportWithLiveUsage(
+            cached = staleYesterday,
+            todayKey = "2026-12-25",
+            unsyncedLocalDeltas = listOf(syncedTodayDelta, unsyncedTodayDelta, pendingTodayDelta),
+            config = cfg,
+            localDeviceId = "pixel9",
+            localDeviceName = "Pixel 9",
+            remoteTotals = remoteToday
+        )
+        val merged7 = StatsEngine.sliceReport(mergedAll, StatsPeriod.DAYS_7)
+        val yestEntry = merged7.daysList.first { it.dayKey == "2026-12-24" }
+        val todayEntry = merged7.daysList.first { it.dayKey == "2026-12-25" }
+        assertEquals("2026-12-25", merged7.todayKey)
+        assertEquals(120, yestEntry.totalSeconds)
+        // 60 (remote) + 90 (unsynced) + 30 (pending) = 180; synced 60 is NOT double-counted
+        assertEquals(180, todayEntry.totalSeconds)
+        assertEquals(180, todayEntry.byCategory["intrattenimento"])
+        assertEquals(180, todayEntry.byDevice["pixel9"])
+
+        // Parity with LimitEngine.computeEffectiveTotals
+        val liveSummary = LimitEngine.computeEffectiveTotals(
+            config = cfg,
+            dayKey = "2026-12-25",
+            dayOfWeek = 5,
+            remoteTotals = remoteToday,
+            unsyncedLocalDeltas = listOf(syncedTodayDelta, unsyncedTodayDelta, pendingTodayDelta),
+            localDeviceId = "pixel9"
+        )
+        assertEquals(liveSummary.totalSeconds, todayEntry.totalSeconds)
     }
 }

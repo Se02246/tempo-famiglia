@@ -161,6 +161,16 @@ export function computeDayTotals(family, dayKey) {
       ? config.globalExemptPackages.filter((p) => typeof p === 'string')
       : []
   );
+  const globalExemptDeviceSet = new Set(
+    Array.isArray(config.globalExemptDeviceIds)
+      ? config.globalExemptDeviceIds.filter((d) => typeof d === 'string')
+      : []
+  );
+  const categoryExemptPkgSet = new Set(
+    Array.isArray(config.categoryExemptPackages)
+      ? config.categoryExemptPackages.filter((p) => typeof p === 'string')
+      : []
+  );
   const defaultDeviceExemptCatSet = new Set(
     Array.isArray(config.deviceExemptCategoryIds)
       ? config.deviceExemptCategoryIds.filter((c) => typeof c === 'string')
@@ -187,8 +197,15 @@ export function computeDayTotals(family, dayKey) {
     return { catSet: defaultDeviceExemptCatSet, pkgSet: defaultDeviceExemptPkgSet };
   };
 
-  const isExemptFromGlobal = (pkg, catId) =>
-    isAlwaysExemptSystemPackage(pkg) || exemptSet.has(pkg) || globalExemptPkgSet.has(pkg) || (catId !== null && globalExemptCatSet.has(catId));
+  const isExemptFromGlobal = (devId, pkg, catId) =>
+    isAlwaysExemptSystemPackage(pkg) ||
+    exemptSet.has(pkg) ||
+    globalExemptPkgSet.has(pkg) ||
+    (devId !== null && globalExemptDeviceSet.has(devId)) ||
+    (catId !== null && globalExemptCatSet.has(catId));
+
+  const isExemptFromCategory = (pkg) =>
+    isAlwaysExemptSystemPackage(pkg) || exemptSet.has(pkg) || categoryExemptPkgSet.has(pkg);
 
   const isExemptFromDevice = (devId, pkg, catId) => {
     if (isAlwaysExemptSystemPackage(pkg) || exemptSet.has(pkg)) return true;
@@ -214,10 +231,12 @@ export function computeDayTotals(family, dayKey) {
   let uncategorizedSeconds = 0;
   const packageSeconds = {};
   const categorySeconds = {};
+  const categoryCountedSeconds = {};
   const byDevice = {};
 
   for (const cat of categories) {
     categorySeconds[cat.id] = 0;
+    categoryCountedSeconds[cat.id] = 0;
   }
 
   for (const [deviceId, pkgMap] of Object.entries(byDevicePackage)) {
@@ -240,12 +259,15 @@ export function computeDayTotals(family, dayKey) {
       const catId = resolveCategoryId(pkg);
       if (catId) {
         categorySeconds[catId] = (categorySeconds[catId] || 0) + secs;
+        if (!isExemptFromCategory(pkg)) {
+          categoryCountedSeconds[catId] = (categoryCountedSeconds[catId] || 0) + secs;
+        }
         devEntry.byCategory[catId] = (devEntry.byCategory[catId] || 0) + secs;
       } else {
         uncategorizedSeconds += secs;
         devEntry.uncategorizedSeconds += secs;
       }
-      if (!isExemptFromGlobal(pkg, catId)) {
+      if (!isExemptFromGlobal(deviceId, pkg, catId)) {
         globalCountedSeconds += secs;
       }
       if (!isExemptFromDevice(deviceId, pkg, catId)) {
@@ -298,15 +320,17 @@ export function computeDayTotals(family, dayKey) {
 
   for (const cat of categories) {
     const usedSeconds = categorySeconds[cat.id] || 0;
+    const countedSeconds = categoryCountedSeconds[cat.id] || 0;
     const limitSeconds = getEffectiveCategoryLimitSeconds(cat, config, dayKey, dayOfWeek);
     const extraSeconds = getEffectiveCategoryExtraSeconds(cat.id, config, dayKey);
-    const remainingSeconds = limitSeconds === null ? null : Math.max(0, limitSeconds - usedSeconds);
-    const blocked = cat.enabled && limitSeconds !== null && usedSeconds >= limitSeconds;
+    const remainingSeconds = limitSeconds === null ? null : Math.max(0, limitSeconds - countedSeconds);
+    const blocked = cat.enabled && limitSeconds !== null && countedSeconds >= limitSeconds;
     byCategory[cat.id] = {
       id: cat.id,
       name: cat.name,
       enabled: Boolean(cat.enabled),
       usedSeconds,
+      countedSeconds,
       limitSeconds,
       extraSeconds,
       remainingSeconds,
@@ -315,7 +339,9 @@ export function computeDayTotals(family, dayKey) {
     if (blocked) {
       blockedCategories.push(cat.id);
       for (const pkg of cat.packages || []) {
-        blockedPackagesSet.add(pkg);
+        if (!isExemptFromCategory(pkg)) {
+          blockedPackagesSet.add(pkg);
+        }
       }
     }
   }
@@ -337,9 +363,10 @@ export function computeDayTotals(family, dayKey) {
     const overrideBlocked = limitSeconds !== null && usedSeconds >= limitSeconds;
     const catId = resolveCategoryId(pkg);
     const catBlocked = catId ? Boolean(byCategory[catId]?.blocked) : false;
-    const exemptFromGlobal = isExemptFromGlobal(pkg, catId);
+    const exemptFromCategory = isExemptFromCategory(pkg);
+    const exemptFromGlobal = isExemptFromGlobal(null, pkg, catId);
     const blocked = !isAlwaysExemptSystemPackage(pkg) && (
-      overrideBlocked || catBlocked || (globalBlocked && !exemptFromGlobal)
+      overrideBlocked || (catBlocked && !exemptFromCategory) || (globalBlocked && !exemptFromGlobal)
     );
     if (blocked) {
       blockedPackagesSet.add(pkg);

@@ -52,7 +52,12 @@ class TempoWidgetProvider : AppWidgetProvider() {
             Quad(R.id.widget_row_4, R.id.widget_row_4_name, R.id.widget_row_4_time, R.id.widget_row_4_bar)
         )
 
-        private data class Quad(val container: Int, val name: Int, val time: Int, val bar: Int)
+        private data class Quad(
+            val container: Int,
+            val name: Int,
+            val time: Int,
+            val bar: Int
+        )
 
         fun refreshAll(context: Context) {
             runCatching {
@@ -78,6 +83,7 @@ class TempoWidgetProvider : AppWidgetProvider() {
                 val minWidthDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)?.takeIf { it > 0 } ?: 250
                 val minHeightDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 140)?.takeIf { it > 0 } ?: 140
                 val sizeTier = WidgetFormatter.resolveSizeTier(minWidthDp, minHeightDp)
+                val wStrings = UiStrings.widgetStrings(context)
 
                 val repo = AppRepository.get(context)
                 val snap = repo.state.value
@@ -94,7 +100,7 @@ class TempoWidgetProvider : AppWidgetProvider() {
                     isOffline = snap.syncStatus.lastError != null,
                     updatedTimeHm = nowHm,
                     deviceRole = snap.deviceRole,
-                    strings = UiStrings.widgetStrings(context),
+                    strings = wStrings,
                     devices = snap.devices,
                     currentDeviceId = snap.deviceId,
                     currentDeviceName = snap.deviceName,

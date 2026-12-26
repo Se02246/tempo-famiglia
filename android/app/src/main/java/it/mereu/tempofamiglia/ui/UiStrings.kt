@@ -2,13 +2,17 @@ package it.mereu.tempofamiglia.ui
 
 import android.content.Context
 import it.mereu.tempofamiglia.R
+import it.mereu.tempofamiglia.domain.AppUnlimitedCountingState
 import it.mereu.tempofamiglia.domain.BlockDecision
 import it.mereu.tempofamiglia.domain.BlockReason
+import it.mereu.tempofamiglia.domain.CategoryUnlimitedCountingState
 import it.mereu.tempofamiglia.domain.DeviceRole
+import it.mereu.tempofamiglia.domain.DeviceUnlimitedCountingState
 import it.mereu.tempofamiglia.domain.HealthErrorKind
 import it.mereu.tempofamiglia.domain.LimitEngine
 import it.mereu.tempofamiglia.domain.PermissionSnapshot
 import it.mereu.tempofamiglia.domain.PinLockoutPolicy
+import it.mereu.tempofamiglia.domain.StatsEngine
 import it.mereu.tempofamiglia.domain.UrlPolicy
 import it.mereu.tempofamiglia.domain.UrlValidationIssue
 import it.mereu.tempofamiglia.domain.UsageMode
@@ -120,15 +124,13 @@ object UiStrings {
         }
     }
 
-    fun formatChartDayLabel(context: Context, dayKey: String, todayKey: String): String {
-        val today = runCatching { LocalDate.parse(todayKey) }.getOrNull() ?: return dayKey.takeLast(2)
-        val d = runCatching { LocalDate.parse(dayKey) }.getOrNull() ?: return dayKey.takeLast(2)
-        return when (d) {
-            today -> context.getString(R.string.common_today_short)
-            today.minusDays(1) -> context.getString(R.string.common_yesterday_short)
-            else -> dayKey.takeLast(2)
-        }
-    }
+    fun formatChartDayLabel(context: Context, dayKey: String, todayKey: String): String =
+        StatsEngine.formatChartDayLabel(
+            dayKey = dayKey,
+            todayKey = todayKey,
+            todayLabel = context.getString(R.string.common_today),
+            yesterdayLabel = context.getString(R.string.common_yesterday)
+        )
 
     fun missingPermissionLabels(context: Context, permissions: PermissionSnapshot): List<String> = buildList {
         if (!permissions.usageStats) add(context.getString(R.string.perm_usage_short))
@@ -249,5 +251,45 @@ object UiStrings {
         "com.sec.android.app.camera",
         "com.android.camera2" -> context.getString(R.string.known_app_camera)
         else -> packageName.substringAfterLast('.').replaceFirstChar { c -> c.uppercaseChar() }
+    }
+
+    fun deviceUnlimitedSummary(context: Context, state: DeviceUnlimitedCountingState): String =
+        context.getString(
+            if (state.countsInGlobal) R.string.unlimited_status_counts_total
+            else R.string.unlimited_status_exempt_total
+        )
+
+    fun categoryUnlimitedSummary(context: Context, state: CategoryUnlimitedCountingState): String =
+        context.getString(
+            when {
+                state.countsInGlobal && state.countsInDevice -> R.string.unlimited_status_cat_counts_both
+                !state.countsInGlobal && state.countsInDevice -> R.string.unlimited_status_cat_exempt_total
+                state.countsInGlobal && !state.countsInDevice -> R.string.unlimited_status_cat_exempt_device
+                else -> R.string.unlimited_status_cat_exempt_both
+            }
+        )
+
+    fun appUnlimitedSummary(context: Context, state: AppUnlimitedCountingState): String {
+        val hasCat = state.assignedCategory != null
+        return context.getString(
+            when {
+                state.isAlwaysFree -> R.string.unlimited_status_app_exempt_all
+                !state.countsInGlobal && !state.countsInDevice && (!hasCat || !state.countsInCategory) ->
+                    R.string.unlimited_status_app_exempt_all
+                state.countsInGlobal && !state.countsInDevice && hasCat && !state.countsInCategory ->
+                    R.string.unlimited_status_app_counts_total_exempt_dev_cat
+                state.countsInGlobal && hasCat && !state.countsInCategory ->
+                    R.string.unlimited_status_app_counts_total_exempt_cat
+                state.countsInGlobal && !state.countsInDevice ->
+                    R.string.unlimited_status_cat_exempt_device
+                !state.countsInGlobal && hasCat && !state.countsInCategory ->
+                    R.string.unlimited_status_app_exempt_total_and_cat
+                !state.countsInGlobal && !state.countsInDevice ->
+                    R.string.unlimited_status_cat_exempt_both
+                !state.countsInGlobal ->
+                    R.string.unlimited_status_app_exempt_total_counts_cat
+                else -> R.string.unlimited_status_app_counts_all
+            }
+        )
     }
 }

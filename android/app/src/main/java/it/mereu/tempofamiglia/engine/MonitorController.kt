@@ -71,6 +71,7 @@ class MonitorController private constructor(context: Context) {
     private var lastObservedDayKey: String = LocalStore.currentRomeDayKey()
     private var cachedLauncherPackages: Set<String> = emptySet()
     private var lastLauncherQueryElapsedMs: Long = 0L
+    private var lastWidgetRefreshElapsedMs: Long = 0L
 
     @Volatile
     var isCategorizedForeground: Boolean = false
@@ -126,10 +127,12 @@ class MonitorController private constructor(context: Context) {
                     nextCategoryId = null
                 )
                 if (flushed != null) {
-                    store.appendDelta(flushed)
+                    store.appendDelta(flushed, nextPendingDelta = null)
+                    lastWidgetRefreshElapsedMs = nowElapsed
                     TempoWidgetProvider.refreshAll(appContext)
                 }
                 accumulator.resetTracking(nowElapsed)
+                store.setPendingDelta(null)
                 currentPackage = null
                 screenInteractive = false
                 isCategorizedForeground = false
@@ -138,6 +141,7 @@ class MonitorController private constructor(context: Context) {
                 screenInteractive = true
                 accumulator.resetTracking(nowElapsed)
                 lastObservedDayKey = today
+                store.refreshDayKey()
                 action = OverlayAction.Keep
             }
         }
@@ -156,7 +160,7 @@ class MonitorController private constructor(context: Context) {
             val today = LocalStore.currentRomeDayKey(nowWall)
 
             // Cambio giorno (mezzanotte Europe/Rome): accredita e flush sul VECCHIO dayKey prima di passare al nuovo
-            if (today != lastObservedDayKey) {
+            if (today != lastObservedDayKey || (accumulator.accDayKey != null && accumulator.accDayKey != today)) {
                 val flushed = accumulator.switchContext(
                     nowElapsedMs = nowElapsed,
                     nextPackage = currentPackage,
@@ -168,7 +172,8 @@ class MonitorController private constructor(context: Context) {
                     }
                 )
                 if (flushed != null) {
-                    store.appendDelta(flushed)
+                    store.appendDelta(flushed, nextPendingDelta = accumulator.pendingDeltaPreview(nowWall))
+                    lastWidgetRefreshElapsedMs = nowElapsed
                     TempoWidgetProvider.refreshAll(appContext)
                 }
                 lastObservedDayKey = today
@@ -191,7 +196,8 @@ class MonitorController private constructor(context: Context) {
                         }
                     )
                     if (flushed != null) {
-                        store.appendDelta(flushed)
+                        store.appendDelta(flushed, nextPendingDelta = accumulator.pendingDeltaPreview(nowWall))
+                        lastWidgetRefreshElapsedMs = nowElapsed
                         TempoWidgetProvider.refreshAll(appContext)
                     }
                     currentPackage = resolved
@@ -214,10 +220,18 @@ class MonitorController private constructor(context: Context) {
             if (nowElapsed - lastFlushElapsedMs >= FLUSH_INTERVAL_MS) {
                 val flushed = accumulator.flushIfReady(minWholeSeconds = 5, nowWallMs = nowWall, force = false)
                 if (flushed != null) {
-                    store.appendDelta(flushed)
+                    store.appendDelta(flushed, nextPendingDelta = accumulator.pendingDeltaPreview(nowWall))
+                    lastWidgetRefreshElapsedMs = nowElapsed
                     TempoWidgetProvider.refreshAll(appContext)
                     lastFlushElapsedMs = nowElapsed
                 }
+            }
+
+            val livePreview = if (screenInteractive) accumulator.pendingDeltaPreview(nowWall) else null
+            store.setPendingDelta(livePreview)
+            if (livePreview != null && nowElapsed - lastWidgetRefreshElapsedMs >= WIDGET_LIVE_REFRESH_MS) {
+                lastWidgetRefreshElapsedMs = nowElapsed
+                TempoWidgetProvider.refreshAll(appContext)
             }
 
             if (screenInteractive) {
@@ -290,6 +304,26 @@ class MonitorController private constructor(context: Context) {
             val nowWall = System.currentTimeMillis()
             val today = LocalStore.currentRomeDayKey(nowWall)
             val launchers = currentLauncherPackages(nowElapsed)
+            if (today != lastObservedDayKey || (accumulator.accDayKey != null && accumulator.accDayKey != today)) {
+                val flushedRollover = accumulator.switchContext(
+                    nowElapsedMs = nowElapsed,
+                    nextPackage = currentPackage,
+                    nextDayKey = today,
+                    prevManaged = screenInteractive && isTrackedPackage(accumulator.accPackage ?: currentPackage, launchers),
+                    nowWallMs = nowWall,
+                    nextCategoryId = currentPackage?.let {
+                        LimitEngine.findCategoryForPackage(store.state.value.config, it, appContext.packageName, launchers)?.id
+                    }
+                )
+                if (flushedRollover != null) {
+                    store.appendDelta(flushedRollover, nextPendingDelta = accumulator.pendingDeltaPreview(nowWall))
+                    lastWidgetRefreshElapsedMs = nowElapsed
+                    TempoWidgetProvider.refreshAll(appContext)
+                }
+                lastObservedDayKey = today
+                lastFlushElapsedMs = nowElapsed
+                store.refreshDayKey()
+            }
             if (screenInteractive) {
                 val activeCatId = currentPackage?.let {
                     LimitEngine.findCategoryForPackage(store.state.value.config, it, appContext.packageName, launchers)?.id
@@ -303,9 +337,14 @@ class MonitorController private constructor(context: Context) {
                 )
             }
             val flushed = accumulator.flushIfReady(minWholeSeconds = 1, nowWallMs = nowWall, force = true)
+            val nextPreview = accumulator.pendingDeltaPreview(nowWall)
             if (flushed != null) {
-                store.appendDelta(flushed)
+                store.appendDelta(flushed, nextPendingDelta = nextPreview)
                 lastFlushElapsedMs = nowElapsed
+                lastWidgetRefreshElapsedMs = nowElapsed
+                TempoWidgetProvider.refreshAll(appContext)
+            } else {
+                store.setPendingDelta(nextPreview)
             }
         }
     }
@@ -355,7 +394,7 @@ class MonitorController private constructor(context: Context) {
         if (decision.blocked && preview != null) {
             val flushed = accumulator.flushIfReady(minWholeSeconds = 1, nowWallMs = nowWallMs, force = true)
             if (flushed != null) {
-                store.appendDelta(flushed)
+                store.appendDelta(flushed, nextPendingDelta = accumulator.pendingDeltaPreview(nowWallMs))
             }
         }
         return decision
@@ -496,6 +535,7 @@ class MonitorController private constructor(context: Context) {
     companion object {
         private const val WARNING_CHANNEL_ID = "tempo_famiglia_warnings"
         private const val FLUSH_INTERVAL_MS = 15_000L
+        private const val WIDGET_LIVE_REFRESH_MS = 5_000L
         private const val WINDOW_LOOKBACK_MS = 5 * 60 * 1000L
         private const val LAUNCHER_CACHE_TTL_MS = 60_000L
 
@@ -506,6 +546,10 @@ class MonitorController private constructor(context: Context) {
             instance ?: synchronized(this) {
                 instance ?: MonitorController(context).also { instance = it }
             }
+
+        fun flushPendingIfInitialized() {
+            instance?.flushPending()
+        }
 
         fun dismissOverlayIfInitialized() {
             instance?.overlayManager?.dismiss()

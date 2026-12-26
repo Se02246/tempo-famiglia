@@ -424,6 +424,16 @@ function validateAndNormalizeConfig(input, fallback, nowMs, callerDeviceId) {
 
   const globalExemptCategoryIds = cleanCatIdArray(input.globalExemptCategoryIds);
   const globalExemptPackages = cleanPkgArray(input.globalExemptPackages);
+  const globalExemptDeviceIds = Array.isArray(input.globalExemptDeviceIds)
+    ? Array.from(
+        new Set(
+          input.globalExemptDeviceIds
+            .filter((s) => typeof s === 'string' && s.trim().length > 0)
+            .map((s) => s.trim().slice(0, 64))
+        )
+      )
+    : [];
+  const categoryExemptPackages = cleanPkgArray(input.categoryExemptPackages);
   const deviceExemptCategoryIds = cleanCatIdArray(input.deviceExemptCategoryIds);
   const deviceExemptPackages = cleanPkgArray(input.deviceExemptPackages);
 
@@ -455,6 +465,7 @@ function validateAndNormalizeConfig(input, fallback, nowMs, callerDeviceId) {
     globalDailyLimitMinutes,
     globalExemptCategoryIds,
     globalExemptPackages,
+    globalExemptDeviceIds,
     deviceDailyLimitMinutes,
     devicePerDayLimits,
     deviceLimitOverrides,
@@ -463,6 +474,7 @@ function validateAndNormalizeConfig(input, fallback, nowMs, callerDeviceId) {
     deviceExemptionsByDevice,
     defaultCategoryId,
     exemptPackages,
+    categoryExemptPackages,
     categories,
     appOverrides,
     downtime: {

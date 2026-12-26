@@ -38,8 +38,8 @@
     <string name="common_this_suffix">%1$s (this)</string>
     <string name="common_today">Today</string>
     <string name="common_yesterday">Yesterday</string>
-    <string name="common_today_short">Tod</string>
-    <string name="common_yesterday_short">Yes</string>
+    <string name="common_today_short">Today</string>
+    <string name="common_yesterday_short">Yesterday</string>
     <string name="common_disabled_short">(off)</string>
     <string name="common_disabled_paren">(disabled)</string>
     <string name="common_default_short">(default)</string>
@@ -989,4 +989,56 @@
     <string name="detail_subtitle_stats_uncategorized">Viewing usage for uncategorized apps (they count toward total and device limits).</string>
     <string name="stats_app_uncategorized_badge">Uncategorized</string>
     <string name="stats_app_always_free_badge">Always free</string>
+
+    <!-- Round 28: Unlimited counting options & summaries -->
+    <string name="unlimited_counting_header">Count usage while unlimited</string>
+    <string name="unlimited_counting_app_desc">Choose whether this app\'s time (with no app limit) counts toward the other limits.</string>
+    <string name="unlimited_counting_category_desc">Choose whether this unlimited category\'s time counts toward total and device limits.</string>
+    <string name="unlimited_counting_device_desc">Choose whether this unlimited device\'s time counts toward the total limit.</string>
+    <string name="unlimited_count_in_total_title">Count in total time</string>
+    <string name="unlimited_count_in_total_on">Time counts toward the daily total limit.</string>
+    <string name="unlimited_count_in_total_off">Exempt: does not count toward the total limit.</string>
+    <string name="unlimited_count_in_device_title">Count in device time</string>
+    <string name="unlimited_count_in_device_on">Time counts toward the daily device limit.</string>
+    <string name="unlimited_count_in_device_off">Exempt: does not count toward the device limit.</string>
+    <string name="unlimited_count_in_category_title">Count in category (%1$s)</string>
+    <string name="unlimited_count_in_category_on">Time counts toward the %1$s limit.</string>
+    <string name="unlimited_count_in_category_off">Exempt: does not count toward the %1$s limit.</string>
+    <string name="unlimited_count_exempt_via_category">Already exempt via category %1$s.</string>
+    <string name="unlimited_count_always_free_note">This app is always free: it is never counted or blocked by any limit.</string>
+    <string name="unlimited_status_counts_total">Unlimited, counts in total</string>
+    <string name="unlimited_status_exempt_total">Unlimited, exempt from total</string>
+    <string name="unlimited_status_cat_counts_both">Unlimited, counts in total and device</string>
+    <string name="unlimited_status_cat_exempt_total">Unlimited, exempt from total · counts in device</string>
+    <string name="unlimited_status_cat_exempt_device">Unlimited, counts in total · exempt from device</string>
+    <string name="unlimited_status_cat_exempt_both">Unlimited, exempt from total and device</string>
+    <string name="unlimited_status_app_counts_all">Unlimited, counts in total</string>
+    <string name="unlimited_status_app_exempt_all">Unlimited, exempt from total, dev. and category</string>
+    <string name="unlimited_status_app_counts_total_exempt_cat">Unlimited, counts in total · exempt from category</string>
+    <string name="unlimited_status_app_counts_total_exempt_dev_cat">Unlimited, counts in total · exempt from dev. and cat.</string>
+    <string name="unlimited_status_app_exempt_total_counts_cat">Unlimited, exempt from total · counts in dev./cat.</string>
+    <string name="unlimited_status_app_exempt_total_and_cat">Unlimited, exempt from total and category</string>
+    <string name="apps_badge_exempt_category">Exempt: category</string>
+    <string name="controls_global_exempt_devices_note">Devices exempt from total limit: %1$s</string>
+    <plurals name="exempt_devices_count">
+        <item quantity="one">%1$d device</item>
+        <item quantity="other">%1$d devices</item>
+    </plurals>
+
+    <!-- Round 29: Continuous segmented usage/limit bars -->
+
+    <!-- Round 31/32: Chart scale, day labels, breakdown bar references -->
+    <string name="stats_bar_ref_cat_limit">%1$d%% of %2$d-day limit (%3$s)</string>
+    <string name="stats_bar_ref_cat_limit_daily">%1$d%% of %2$d-day limit (%3$s · %4$s/day)</string>
+    <string name="stats_bar_ref_cat_limit_1d">%1$d%% of daily limit (%2$s)</string>
+    <string name="stats_bar_ref_cat_limit_blocked">Category limit blocked (0m)</string>
+    <string name="stats_bar_ref_dev_limit">%1$d%% of %2$d-day device limit (%3$s)</string>
+    <string name="stats_bar_ref_dev_limit_daily">%1$d%% of %2$d-day device limit (%3$s · %4$s/day)</string>
+    <string name="stats_bar_ref_dev_limit_1d">%1$d%% of daily device limit (%2$s)</string>
+    <string name="stats_bar_ref_dev_limit_blocked">Device limit blocked (0m)</string>
+    <string name="stats_bar_ref_cat_share">%1$d%% of category (%2$s)</string>
+    <string name="stats_bar_ref_dev_total_share">%1$d%% of total usage on %2$s (%3$s)</string>
+    <string name="stats_bar_ref_dev_cat_share">%1$d%% of device (%2$s)</string>
+    <string name="stats_bar_ref_unlimited_cat_only">Unlimited · 100% of category</string>
+    <string name="stats_bar_ref_unlimited_dev_only">Unlimited · 100% of device</string>
 </resources>

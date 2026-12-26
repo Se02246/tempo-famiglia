@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import it.mereu.tempofamiglia.R
 import it.mereu.tempofamiglia.domain.ChartBucketPoint
 import it.mereu.tempofamiglia.domain.ChartGranularity
@@ -95,7 +96,10 @@ fun StatsPeriodSelector(
                 onClick = { onSelect(period) },
                 shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
                 colors = SegmentedButtonDefaults.colors(
-                    inactiveContainerColor = TempoTheme.extended.cardContainer
+                    activeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    activeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    inactiveContainerColor = TempoTheme.extended.cardContainer,
+                    inactiveContentColor = MaterialTheme.colorScheme.onSurface
                 ),
                 label = {
                     Text(
@@ -124,6 +128,7 @@ private fun formatCompactDuration(seconds: Int): String {
 
 private fun formatAxisDuration(seconds: Int): String {
     if (seconds <= 0) return "0"
+    if (seconds < 60) return "${seconds}s"
     val mins = seconds / 60
     val h = mins / 60
     val m = mins % 60
@@ -226,7 +231,7 @@ fun InteractiveStatsChart(
     val emptyBarColor = MaterialTheme.colorScheme.surfaceContainerHighest
     val uncategorizedColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
     val uncategorizedLabel = stringResource(R.string.stats_uncategorized)
-    val scrubLineColor = primary.copy(alpha = 0.25f)
+    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
 
     if (points.isEmpty()) {
         Text(
@@ -378,17 +383,22 @@ fun InteractiveStatsChart(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 46.dp, bottom = 4.dp)
+                        .padding(start = 42.dp, bottom = 4.dp)
                 ) {
                     points.forEachIndexed { idx, pt ->
                         val isSel = idx == safeSelectedIndex
                         Text(
                             text = formatCompactDuration(pt.totalSeconds),
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                letterSpacing = 0.sp
+                            ),
                             fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
                             color = if (isSel) primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Visible,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -404,7 +414,7 @@ fun InteractiveStatsChart(
                 // Y-Axis labels
                 Column(
                     modifier = Modifier
-                        .width(42.dp)
+                        .width(38.dp)
                         .fillMaxHeight()
                         .padding(end = 4.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
@@ -483,32 +493,27 @@ fun InteractiveStatsChart(
                             )
                         }
 
-                        // Selected scrub vertical highlight
+                        // Selected slot X-axis cursor position (no full-height ghost column)
                         val selCenterX = safeSelectedIndex * slotW + slotW / 2f
-                        drawRoundRect(
-                            color = scrubLineColor,
-                            topLeft = Offset(safeSelectedIndex * slotW, 0f),
-                            size = Size(slotW, h),
-                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-                        )
+                        val selBorderColor = if (stackedByCategory) primary else onSurfaceColor.copy(alpha = 0.65f)
 
                         // Bars
                         points.forEachIndexed { idx, pt ->
                             val isSelected = idx == safeSelectedIndex
-                            val alpha = if (isSelected) 1f else 0.48f
+                            val alpha = if (isSelected) 1f else 0.52f
                             val x = idx * slotW + (slotW - barW) / 2f
 
                             if (pt.totalSeconds <= 0) {
                                 val minH = 3.dp.toPx()
                                 drawRoundRect(
-                                    color = if (isSelected) primary.copy(alpha = 0.55f) else emptyBarColor,
+                                    color = if (isSelected) primary.copy(alpha = 0.75f) else emptyBarColor,
                                     topLeft = Offset(x, h - minH),
                                     size = Size(barW, minH),
                                     cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
                                 )
                             } else {
-                                val totalFrac = (pt.totalSeconds.toFloat() / yAxisMax.toFloat()).coerceIn(0f, 1f)
-                                val totalBarH = (h * totalFrac).coerceAtLeast(5.dp.toPx())
+                                val totalFrac = StatsEngine.barHeightFraction(pt.totalSeconds, yAxisMax)
+                                val totalBarH = (h * totalFrac).coerceAtLeast(4.dp.toPx())
                                 val topY = h - totalBarH
 
                                 if (stackedByCategory && pt.byCategory.isNotEmpty()) {
@@ -550,7 +555,7 @@ fun InteractiveStatsChart(
 
                                 if (isSelected) {
                                     drawRoundRect(
-                                        color = primary,
+                                        color = selBorderColor,
                                         topLeft = Offset(x - 1.dp.toPx(), topY - 1.dp.toPx()),
                                         size = Size(barW + 2.dp.toPx(), totalBarH + 2.dp.toPx()),
                                         cornerRadius = corner,
@@ -605,24 +610,64 @@ fun InteractiveStatsChart(
             }
 
             // X-Axis labels
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 46.dp, top = 4.dp)
-            ) {
-                points.forEachIndexed { idx, pt ->
-                    val show = idx in xLabelIndices
-                    val isSel = idx == safeSelectedIndex
-                    Text(
-                        text = if (show) formatChartXAxisLabel(context, pt, todayKey, points.size) else "",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
-                        color = if (isSel) primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Clip,
-                        modifier = Modifier.weight(1f)
-                    )
+            if (points.size <= 7) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 42.dp, top = 6.dp)
+                ) {
+                    points.forEachIndexed { idx, pt ->
+                        val isSel = idx == safeSelectedIndex
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = formatChartXAxisLabel(context, pt, todayKey, points.size),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    letterSpacing = 0.sp
+                                ),
+                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isSel) primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Visible,
+                                modifier = if (isSel) {
+                                    Modifier
+                                        .background(primary.copy(alpha = 0.12f), CircleShape)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                } else {
+                                    Modifier.padding(vertical = 2.dp)
+                                }
+                            )
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 42.dp, top = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    xLabelIndices.sorted().forEach { idx ->
+                        val pt = points[idx]
+                        val isSel = idx == safeSelectedIndex
+                        Text(
+                            text = formatChartXAxisLabel(context, pt, todayKey, points.size),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                letterSpacing = 0.sp
+                            ),
+                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isSel) primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Visible
+                        )
+                    }
                 }
             }
 
@@ -669,6 +714,7 @@ fun InteractiveStatsChart(
                                 text = formatBucketHeaderLabel(context, selectedPoint, todayKey),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )

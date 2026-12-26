@@ -1515,3 +1515,151 @@ test('round 27: idempotent migration reconciles partial schemaVersion 3 mismatch
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('round 28: globalExemptDeviceIds and categoryExemptPackages sync, default empty, and compute totals accurately', async () => {
+  const ctx = await startServer();
+  try {
+    const devA = await createFamily(ctx, { deviceId: 'tab-exempt', deviceName: 'Tablet Free' });
+    assert.deepEqual(devA.json.config.globalExemptDeviceIds, []);
+    assert.deepEqual(devA.json.config.categoryExemptPackages, []);
+
+    const devB = await req(ctx.baseUrl, 'POST', '/api/families/join', {
+      body: { familyCode: devA.json.familyCode, deviceId: 'phone-main', deviceName: 'Phone Main' },
+    });
+    assert.equal(devB.status, 200);
+
+    // Config omitting new fields stays backward-compatible (defaults to [])
+    const legacyCfg = structuredClone(devA.json.config);
+    delete legacyCfg.globalExemptDeviceIds;
+    delete legacyCfg.categoryExemptPackages;
+    legacyCfg.updatedAtMs = Date.now() + 500;
+    const putLegacy = await req(ctx.baseUrl, 'PUT', '/api/config', {
+      token: devA.json.deviceToken,
+      body: { config: legacyCfg, updatedAtMs: legacyCfg.updatedAtMs, updatedByDeviceId: 'tab-exempt' },
+    });
+    assert.equal(putLegacy.status, 200);
+    assert.deepEqual(putLegacy.json.config.globalExemptDeviceIds, []);
+    assert.deepEqual(putLegacy.json.config.categoryExemptPackages, []);
+
+    // Configure global limit 30m, category giochi limit 30m, tab-exempt exempt from global, roblox exempt from category
+    const cfg = structuredClone(putLegacy.json.config);
+    cfg.globalDailyLimitMinutes = 30;
+    cfg.globalExemptDeviceIds = ['  tab-exempt  ', 'tab-exempt', ''];
+    cfg.categoryExemptPackages = ['  com.roblox.client ', 'com.roblox.client', ''];
+    cfg.categories = cfg.categories.map((c) => (c.id === 'giochi' ? { ...c, dailyLimitMinutes: 30 } : c));
+    cfg.deviceLimitOverrides = { 'tab-exempt': null };
+    cfg.updatedAtMs = Date.now() + 2000;
+    const putCfg = await req(ctx.baseUrl, 'PUT', '/api/config', {
+      token: devA.json.deviceToken,
+      body: { config: cfg, updatedAtMs: cfg.updatedAtMs, updatedByDeviceId: 'tab-exempt' },
+    });
+    assert.equal(putCfg.status, 200);
+    assert.deepEqual(putCfg.json.config.globalExemptDeviceIds, ['tab-exempt']);
+    assert.deepEqual(putCfg.json.config.categoryExemptPackages, ['com.roblox.client']);
+
+    const today = getRomeDayKey();
+    await req(ctx.baseUrl, 'POST', '/api/usage/deltas', {
+      token: devA.json.deviceToken,
+      body: {
+        deltas: [
+          { eventId: 'r28-1', dayKey: today, packageName: 'com.roblox.client', seconds: 2400 },
+        ],
+      },
+    });
+    await req(ctx.baseUrl, 'POST', '/api/usage/deltas', {
+      token: devB.json.deviceToken,
+      body: {
+        deltas: [
+          { eventId: 'r28-2', dayKey: today, packageName: 'com.epicgames.fortnite', seconds: 1800 },
+        ],
+      },
+    });
+
+    const todayRes = await req(ctx.baseUrl, 'GET', '/api/usage/today', { token: devB.json.deviceToken });
+    const t = todayRes.json.totals;
+    assert.equal(t.totalSeconds, 4200);
+    // tab-exempt (2400s) is excluded from globalCountedSeconds; phone-main (1800s) hits 30m limit
+    assert.equal(t.globalCountedSeconds, 1800);
+    assert.equal(t.globalBlocked, true);
+    // giochi usedSeconds = 4200s, countedSeconds excludes roblox (2400s) = 1800s -> blocked
+    assert.equal(t.byCategory.giochi.usedSeconds, 4200);
+    assert.equal(t.byCategory.giochi.countedSeconds, 1800);
+    assert.equal(t.byCategory.giochi.blocked, true);
+    // fortnite is blocked (global + category)
+    assert.equal(t.byPackage['com.epicgames.fortnite'].blocked, true);
+    assert.ok(t.blockedPackages.includes('com.epicgames.fortnite'));
+    // Note: server byPackage is family-wide, so when globalBlocked is true a non-global-exempt app
+    // stays blocked for non-exempt devices. Raising global limit isolates categoryExemptPackages:
+    const cfgCatOnly = structuredClone(putCfg.json.config);
+    cfgCatOnly.globalDailyLimitMinutes = 60;
+    cfgCatOnly.updatedAtMs = cfg.updatedAtMs + 1000;
+    const putCatOnly = await req(ctx.baseUrl, 'PUT', '/api/config', {
+      token: devA.json.deviceToken,
+      body: { config: cfgCatOnly, updatedAtMs: cfgCatOnly.updatedAtMs, updatedByDeviceId: 'tab-exempt' },
+    });
+    assert.equal(putCatOnly.status, 200);
+    const todayCatOnly = await req(ctx.baseUrl, 'GET', '/api/usage/today', { token: devB.json.deviceToken });
+    const t2 = todayCatOnly.json.totals;
+    assert.equal(t2.globalBlocked, false);
+    assert.equal(t2.byCategory.giochi.blocked, true);
+    assert.equal(t2.byPackage['com.roblox.client'].blocked, false);
+    assert.equal(t2.byPackage['com.epicgames.fortnite'].blocked, true);
+    assert.ok(!t2.blockedPackages.includes('com.roblox.client'));
+    assert.ok(t2.blockedPackages.includes('com.epicgames.fortnite'));
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('round 32: Europe/Rome day boundary attribution (CET winter and CEST summer)', async () => {
+  // Winter CET (UTC+1)
+  assert.equal(getRomeDayKey(Date.parse('2026-12-24T22:59:59Z')), '2026-12-24');
+  assert.equal(getRomeDayKey(Date.parse('2026-12-24T23:00:00Z')), '2026-12-25');
+  // Summer CEST (UTC+2)
+  assert.equal(getRomeDayKey(Date.parse('2026-07-10T21:59:59Z')), '2026-07-10');
+  assert.equal(getRomeDayKey(Date.parse('2026-07-10T22:00:00Z')), '2026-07-11');
+
+  const fixedNowMs = Date.parse('2026-12-24T23:05:00Z'); // 2026-12-25 00:05 Europe/Rome
+  const ctx = await startServer({ nowFn: () => fixedNowMs });
+  try {
+    const devA = await createFamily(ctx, { deviceId: 'pixel-9', deviceName: 'Pixel 9' });
+    const tok = devA.json.deviceToken;
+
+    const push = await req(ctx.baseUrl, 'POST', '/api/usage/deltas', {
+      token: tok,
+      body: {
+        deltas: [
+          {
+            eventId: 'r32-midnight-today',
+            dayKey: '2026-12-25',
+            packageName: 'com.google.android.youtube',
+            categoryId: 'intrattenimento',
+            seconds: 180,
+            recordedAtMs: fixedNowMs,
+          },
+        ],
+      },
+    });
+    assert.equal(push.status, 200);
+    assert.equal(push.json.today, '2026-12-25');
+    assert.equal(push.json.accepted, 1);
+    assert.equal(push.json.totals.dayKey, '2026-12-25');
+    assert.equal(push.json.totals.totalSeconds, 180);
+
+    const todayRes = await req(ctx.baseUrl, 'GET', '/api/usage/today', { token: tok });
+    assert.equal(todayRes.json.today, '2026-12-25');
+    assert.equal(todayRes.json.totals.totalSeconds, 180);
+    assert.equal(todayRes.json.totals.byCategory.intrattenimento.usedSeconds, 180);
+
+    const stats = await req(ctx.baseUrl, 'GET', '/api/stats?days=7', { token: tok });
+    assert.equal(stats.status, 200);
+    assert.equal(stats.json.today, '2026-12-25');
+    const yest = stats.json.daysList.find((d) => d.dayKey === '2026-12-24');
+    const today = stats.json.daysList.find((d) => d.dayKey === '2026-12-25');
+    assert.equal(yest.totalSeconds, 0);
+    assert.equal(today.totalSeconds, 180);
+    assert.equal(today.byCategory.intrattenimento, 180);
+  } finally {
+    await ctx.close();
+  }
+});

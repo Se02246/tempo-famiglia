@@ -152,6 +152,7 @@ fun DevicesScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.devices_title), style = MaterialTheme.typography.titleLarge) },

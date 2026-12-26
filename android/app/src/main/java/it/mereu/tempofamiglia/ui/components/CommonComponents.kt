@@ -46,9 +46,9 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -60,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -79,6 +80,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -103,6 +105,7 @@ import it.mereu.tempofamiglia.domain.PermissionSnapshot
 import it.mereu.tempofamiglia.domain.PinCrypto
 import it.mereu.tempofamiglia.domain.PinVerifyResult
 import it.mereu.tempofamiglia.domain.ServerGuideInfo
+import it.mereu.tempofamiglia.domain.StatsEngine
 import it.mereu.tempofamiglia.engine.PermissionHelper
 import it.mereu.tempofamiglia.ui.UiStrings
 import it.mereu.tempofamiglia.ui.theme.TempoTheme
@@ -401,33 +404,53 @@ fun SectionHeader(
     scopeLabel: String? = null,
     trailing: (@Composable () -> Unit)? = null
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+    val isLightBg = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val titleColor = if (isLightBg) {
+        if (!TempoTheme.extended.isDark) TempoTheme.extended.sectionHeaderText else Color(0xFF16191D)
+    } else {
+        if (TempoTheme.extended.isDark) TempoTheme.extended.sectionHeaderText else Color(0xFFECEEF5)
+    }
+    val scopeColor = if (isLightBg) {
+        if (!TempoTheme.extended.isDark) TempoTheme.extended.sectionHeaderScope else Color(0xFF1A73E8)
+    } else {
+        if (TempoTheme.extended.isDark) TempoTheme.extended.sectionHeaderScope else Color(0xFFA8C7FA)
+    }
+    CompositionLocalProvider(LocalContentColor provides titleColor) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            if (!scopeLabel.isNullOrBlank()) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
-                    text = scopeLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        color = titleColor,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = titleColor,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.semantics { heading() }
                 )
+                if (!scopeLabel.isNullOrBlank()) {
+                    Text(
+                        text = scopeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = scopeColor
+                        ),
+                        color = scopeColor
+                    )
+                }
             }
-        }
-        if (trailing != null) {
-            Spacer(Modifier.width(8.dp))
-            trailing()
+            if (trailing != null) {
+                Spacer(Modifier.width(8.dp))
+                trailing()
+            }
         }
     }
 }
@@ -717,7 +740,8 @@ fun UsageRing(
             color = accentColor,
             trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             strokeWidth = 14.dp,
-            strokeCap = StrokeCap.Round
+            strokeCap = StrokeCap.Round,
+            gapSize = 0.dp
         )
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -744,17 +768,28 @@ fun UsageRing(
 @Composable
 fun HorizontalUsageBar(progress: Float, color: Color, height: Dp = 8.dp) {
     val clamped = progress.coerceIn(0f, 1f)
-    LinearProgressIndicator(
-        progress = { clamped },
+    val animatedProgress by animateFloatAsState(
+        targetValue = clamped,
+        animationSpec = tween(durationMillis = 250),
+        label = "usage_bar_progress"
+    )
+    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    Canvas(
         modifier = Modifier
             .fillMaxWidth()
             .height(height)
-            .clip(CircleShape),
-        color = color,
-        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-        strokeCap = StrokeCap.Round,
-        drawStopIndicator = {}
-    )
+            .clip(CircleShape)
+    ) {
+        drawRect(color = trackColor, size = size)
+        if (animatedProgress > 0f) {
+            val minFillPx = if (clamped > 0f) 2.dp.toPx().coerceAtMost(size.width) else 0f
+            val fillWidth = (size.width * animatedProgress).coerceAtLeast(minFillPx).coerceIn(0f, size.width)
+            drawRect(
+                color = color,
+                size = Size(width = fillWidth, height = size.height)
+            )
+        }
+    }
 }
 
 @Composable
@@ -763,7 +798,7 @@ fun PeriodBarChart(
     modifier: Modifier = Modifier,
     highlightLast: Boolean = true
 ) {
-    val maxSeconds = max(60 * 15, entries.maxOfOrNull { it.second } ?: 0)
+    val maxSeconds = StatsEngine.niceYAxisMaxSeconds(entries.maxOfOrNull { it.second } ?: 0)
     val showAllLabels = entries.size <= 10
     val labelStep = if (showAllLabels) 1 else (entries.size / 6).coerceAtLeast(1)
     val primary = MaterialTheme.colorScheme.primary

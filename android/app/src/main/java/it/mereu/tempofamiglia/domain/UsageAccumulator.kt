@@ -36,6 +36,16 @@ class UsageAccumulator(initialElapsedMs: Long = 0L) {
             accPackage = activePackage
             accDayKey = activeDayKey
             accCategoryId = categoryId
+        } else if (accDayKey != activeDayKey) {
+            if (accumulatedMs < 1000L) {
+                accumulatedMs = 0L
+                accPackage = activePackage
+                accDayKey = activeDayKey
+                accCategoryId = categoryId
+            } else {
+                // Do not mix new-day time into an unflushed previous day
+                return
+            }
         }
         accumulatedMs += dt
     }
@@ -52,9 +62,11 @@ class UsageAccumulator(initialElapsedMs: Long = 0L) {
         val day = accDayKey
         val wholeSeconds = (accumulatedMs / 1000L).toInt()
         if (wholeSeconds <= 0 || pkg.isNullOrBlank() || day.isNullOrBlank()) {
-            if (force && accumulatedMs == 0L) {
+            if (accumulatedMs == 0L || (force && accumulatedMs < 1000L)) {
+                accumulatedMs = 0L
                 accPackage = null
                 accDayKey = null
+                accCategoryId = null
             }
             return null
         }
@@ -104,6 +116,29 @@ class UsageAccumulator(initialElapsedMs: Long = 0L) {
         accDayKey = if (!nextPackage.isNullOrBlank()) nextDayKey else null
         accCategoryId = if (!nextPackage.isNullOrBlank()) nextCategoryId else null
         return flushed
+    }
+
+    fun rolloverDayIfNeeded(
+        nowElapsedMs: Long,
+        nextPackage: String?,
+        nextDayKey: String,
+        prevManaged: Boolean,
+        nowWallMs: Long = System.currentTimeMillis(),
+        nextCategoryId: String? = null,
+        maxGapMs: Long = 15_000L
+    ): UsageDelta? {
+        if (accDayKey != null && accDayKey != nextDayKey) {
+            return switchContext(
+                nowElapsedMs = nowElapsedMs,
+                nextPackage = nextPackage,
+                nextDayKey = nextDayKey,
+                prevManaged = prevManaged,
+                nowWallMs = nowWallMs,
+                nextCategoryId = nextCategoryId,
+                maxGapMs = maxGapMs
+            )
+        }
+        return null
     }
 
     fun pendingDeltaPreview(nowWallMs: Long = System.currentTimeMillis()): UsageDelta? {

@@ -71,7 +71,8 @@ data class StoreSnapshot(
     val activePackageName: String? = null,
     val managedGroups: List<ManagedGroupSummary> = emptyList(),
     val activeGroupId: String? = null,
-    val dismissedSeedPackages: Set<String> = emptySet()
+    val dismissedSeedPackages: Set<String> = emptySet(),
+    val pendingDelta: UsageDelta? = null
 )
 
 class LocalStore(context: Context) {
@@ -649,7 +650,8 @@ class LocalStore(context: Context) {
             ),
             todayDayKey = currentRomeDayKey(),
             managedGroups = groupSummaries(),
-            activeGroupId = target.id
+            activeGroupId = target.id,
+            pendingDelta = null
         )
         true
     }
@@ -693,7 +695,8 @@ class LocalStore(context: Context) {
                     history7Days = emptyList(),
                     syncStatus = SyncStatus(configured = false),
                     managedGroups = emptyList(),
-                    activeGroupId = null
+                    activeGroupId = null,
+                    pendingDelta = null
                 )
             } else if (wasActive) {
                 // Carica il prossimo gruppo rimasto senza sovrascrivere il gruppo eliminato
@@ -730,7 +733,8 @@ class LocalStore(context: Context) {
                     isPaired = paired,
                     syncStatus = SyncStatus(configured = paired, lastSyncAtMs = nextActive.lastSyncAtMs),
                     managedGroups = groupSummaries(),
-                    activeGroupId = nextActive.id
+                    activeGroupId = nextActive.id,
+                    pendingDelta = null
                 )
             } else {
                 _state.value = _state.value.copy(
@@ -777,7 +781,23 @@ class LocalStore(context: Context) {
         }
     }
 
-    fun appendDelta(delta: UsageDelta) {
+    fun setPendingDelta(delta: UsageDelta?) {
+        synchronized(lock) {
+            val cur = _state.value
+            val prev = cur.pendingDelta
+            if (prev?.packageName == delta?.packageName &&
+                prev?.dayKey == delta?.dayKey &&
+                prev?.seconds == delta?.seconds &&
+                prev?.categoryId == delta?.categoryId
+            ) {
+                return
+            }
+            val nextToday = if (delta != null && delta.dayKey != cur.todayDayKey) currentRomeDayKey() else cur.todayDayKey
+            _state.value = cur.copy(pendingDelta = delta, todayDayKey = nextToday)
+        }
+    }
+
+    fun appendDelta(delta: UsageDelta, nextPendingDelta: UsageDelta? = null) {
         if (delta.seconds <= 0) return
         synchronized(lock) {
             val cur = _state.value
@@ -796,7 +816,8 @@ class LocalStore(context: Context) {
             _state.value = cur.copy(
                 deltas = nextDeltas,
                 localRecords = nextRecords,
-                todayDayKey = today
+                todayDayKey = today,
+                pendingDelta = nextPendingDelta
             )
         }
     }
@@ -865,7 +886,8 @@ class LocalStore(context: Context) {
             _state.value = cur.copy(
                 deltas = filtered,
                 localRecords = filteredRecords,
-                remoteTotals = emptyRemote
+                remoteTotals = emptyRemote,
+                pendingDelta = null
             )
         }
     }
@@ -899,7 +921,8 @@ class LocalStore(context: Context) {
                     history7Days = emptyList(),
                     cachedStatsReport = null,
                     remoteTotals = emptyRemote,
-                    todayDayKey = today
+                    todayDayKey = today,
+                    pendingDelta = null
                 )
             } else {
                 val nextRecords = cur.localRecords.filterNot { it.dayKey in fromDay..toDay }
@@ -956,7 +979,8 @@ class LocalStore(context: Context) {
                     history7Days = nextHistory,
                     cachedStatsReport = nextCached,
                     remoteTotals = nextRemote,
-                    todayDayKey = today
+                    todayDayKey = today,
+                    pendingDelta = null
                 )
             }
         }
@@ -1234,7 +1258,7 @@ class LocalStore(context: Context) {
         private const val KEY_DISMISSED_SEED_PACKAGES = "dismissed_seed_packages"
 
         fun currentRomeDayKey(nowMs: Long = System.currentTimeMillis()): String =
-            Instant.ofEpochMilli(nowMs).atZone(ROME_ZONE).toLocalDate().toString()
+            StatsEngine.romeDayKeyForEpochMs(nowMs)
 
         fun currentRomeDayOfWeek(nowMs: Long = System.currentTimeMillis()): Int =
             Instant.ofEpochMilli(nowMs).atZone(ROME_ZONE).dayOfWeek.value

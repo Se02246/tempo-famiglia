@@ -113,6 +113,8 @@ data class FamilyConfig(
     val globalExemptCategoryIds: Set<String> = emptySet(),
     /** singole app esenti dal limite giornaliero totale */
     val globalExemptPackages: Set<String> = emptySet(),
+    /** dispositivi esenti dal limite giornaliero totale */
+    val globalExemptDeviceIds: Set<String> = emptySet(),
     /** null = illimitato (limite predefinito uguale per ogni singolo dispositivo) */
     val deviceDailyLimitMinutes: Int? = null,
     /** varianti per giorno della settimana (ISO 1..7) del limite predefinito per dispositivo */
@@ -129,6 +131,8 @@ data class FamilyConfig(
     val defaultCategoryId: String? = null,
     /** package esplicitamente impostati su "Nessuna" (sempre liberi dalla predefinita) */
     val exemptPackages: Set<String> = emptySet(),
+    /** singole app esenti dal limite della categoria assegnata */
+    val categoryExemptPackages: Set<String> = emptySet(),
     val categories: List<CategoryRule> = SeedDefaults.defaultCategories(),
     /** packageName -> limite giornaliero opzionale in minuti */
     val appOverrides: Map<String, Int> = emptyMap(),
@@ -200,7 +204,8 @@ data class CategoryTotal(
     val extraSeconds: Int,
     val remainingSeconds: Int?,
     val blocked: Boolean,
-    val warning: Boolean
+    val warning: Boolean,
+    val countedSeconds: Int = usedSeconds
 )
 
 data class PackageTotal(

@@ -72,13 +72,19 @@ import it.mereu.tempofamiglia.data.StoreSnapshot
 import it.mereu.tempofamiglia.domain.AppAssignmentMode
 import it.mereu.tempofamiglia.domain.CategoryAssignmentSource
 import it.mereu.tempofamiglia.domain.CategoryRule
+import it.mereu.tempofamiglia.domain.DailySummary
 import it.mereu.tempofamiglia.domain.DeviceRole
 import it.mereu.tempofamiglia.domain.FamilyConfig
 import it.mereu.tempofamiglia.domain.LimitEngine
 import it.mereu.tempofamiglia.domain.LimitSliderPolicy
 import it.mereu.tempofamiglia.domain.SeedDefaults
+import it.mereu.tempofamiglia.domain.UnlimitedCountingPolicy
+import it.mereu.tempofamiglia.domain.UsageProgressPolicy
+import it.mereu.tempofamiglia.domain.UsageProgressStatus
+import it.mereu.tempofamiglia.ui.UiStrings
 import it.mereu.tempofamiglia.ui.components.AppIconImage
 import it.mereu.tempofamiglia.ui.components.DetailPageHeader
+import it.mereu.tempofamiglia.ui.components.HorizontalUsageBar
 import it.mereu.tempofamiglia.ui.components.SectionHeader
 import it.mereu.tempofamiglia.ui.components.StatusBadge
 import it.mereu.tempofamiglia.ui.components.SurfaceCard
@@ -86,12 +92,14 @@ import it.mereu.tempofamiglia.ui.components.UnifiedLimitSlider
 import it.mereu.tempofamiglia.ui.theme.TempoTheme
 import it.mereu.tempofamiglia.ui.theme.harmonizedCategoryContainer
 import it.mereu.tempofamiglia.ui.theme.parseHexColor
+import androidx.compose.foundation.BorderStroke
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppsScreen(
     repo: AppRepository,
     snapshot: StoreSnapshot,
+    summary: DailySummary,
     requirePin: (() -> Unit) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
@@ -146,6 +154,9 @@ fun AppsScreen(
                 config.categories.flatMap { it.packages } +
                     config.appOverrides.keys +
                     config.exemptPackages +
+                    config.globalExemptPackages +
+                    config.deviceExemptPackages +
+                    config.categoryExemptPackages +
                     config.downtime.exemptPackages +
                     remotePkgs
                 ).distinct()
@@ -199,6 +210,7 @@ fun AppsScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
                 title = {
@@ -398,6 +410,7 @@ fun AppsScreen(
                             AppRowCard(
                                 app = app,
                                 config = config,
+                                summary = summary,
                                 repo = repo,
                                 isUninstalledHere = false,
                                 onClick = { requirePin { selectedApp = app } },
@@ -429,6 +442,7 @@ fun AppsScreen(
                                 AppRowCard(
                                     app = app,
                                     config = config,
+                                    summary = summary,
                                     repo = repo,
                                     isUninstalledHere = true,
                                     onClick = { requirePin { selectedApp = app } },
@@ -461,6 +475,7 @@ fun AppsScreen(
                             AppRowCard(
                                 app = app,
                                 config = config,
+                                summary = summary,
                                 repo = repo,
                                 isUninstalledHere = false,
                                 onClick = { requirePin { selectedApp = app } },
@@ -496,16 +511,31 @@ fun AppsScreen(
             repo = repo,
             categories = config.categories,
             defaultCategory = defaultCat,
+            globalExemptCategoryIds = config.globalExemptCategoryIds,
+            deviceExemptCategoryIds = config.deviceExemptCategoryIds,
             downtimeExemptCategoryIds = config.downtime.exemptCategoryIds,
             initialMode = initialMode,
             initialOverrideMinutes = currentOverride,
+            initialExemptFromGlobal = config.globalExemptPackages.contains(app.packageName),
+            initialExemptFromDevice = config.deviceExemptPackages.contains(app.packageName),
+            initialExemptFromCategory = config.categoryExemptPackages.contains(app.packageName),
             initialDowntimeExempt = config.downtime.exemptPackages.contains(app.packageName),
             isExplicitlyConfigured = isExplicitlyConfigured,
             isUninstalledManual = isUninstalledManual,
-            onSave = { mode, overrideMin, nightExempt ->
-                repo.updateAppSettings(app.packageName, mode, overrideMin, nightExempt)
-                selectedApp = null
-                onShowMessage(context.getString(R.string.apps_saved_snack, app.label))
+            onSave = { mode, overrideMin, exGlobal, exDevice, exCategory, nightExempt ->
+                requirePin {
+                    repo.updateAppSettings(
+                        packageName = app.packageName,
+                        mode = mode,
+                        overrideMinutes = overrideMin,
+                        exemptFromDowntime = nightExempt,
+                        exemptFromGlobal = exGlobal,
+                        exemptFromDevice = exDevice,
+                        exemptFromCategory = exCategory
+                    )
+                    selectedApp = null
+                    onShowMessage(context.getString(R.string.apps_saved_snack, app.label))
+                }
             },
             onRemove = {
                 repo.removeAppAssignment(app.packageName)
@@ -614,14 +644,17 @@ fun AppsScreen(
 private fun AppRowCard(
     app: InstalledAppItem,
     config: FamilyConfig,
+    summary: DailySummary,
     repo: AppRepository,
     isUninstalledHere: Boolean,
     onClick: () -> Unit,
     onQuickRemove: () -> Unit
 ) {
+    val context = LocalContext.current
     val ext = TempoTheme.extended
     val resolved = LimitEngine.resolveCategoryStatus(config, app.packageName)
     val overrideMin = config.appOverrides[app.packageName]
+    val unlimitedState = UnlimitedCountingPolicy.resolveApp(config, app.packageName)
     val isExplicitlyConfigured = SeedDefaults.isExplicitlyConfiguredPackage(config, app.packageName)
     val icon = remember(app.packageName) { repo.getAppIconBitmap(app.packageName) }
 
@@ -641,13 +674,28 @@ private fun AppRowCard(
                 )
             },
             supportingContent = {
-                Text(
-                    app.packageName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        app.packageName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (overrideMin == null) {
+                        val hasExemption = !unlimitedState.countsInGlobal ||
+                            !unlimitedState.countsInDevice ||
+                            (unlimitedState.assignedCategory != null && !unlimitedState.countsInCategory)
+                        Text(
+                            text = UiStrings.appUnlimitedSummary(context, unlimitedState),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hasExemption) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             },
             trailingContent = {
                 Row(
@@ -725,10 +773,14 @@ private fun AppRowCard(
                         if (resolved.source != CategoryAssignmentSource.EXEMPT) {
                             val exGlobal = config.globalExemptPackages.contains(app.packageName)
                             val exDevice = config.deviceExemptPackages.contains(app.packageName)
+                            val assignedCategory = resolved.category?.takeIf {
+                                resolved.source == CategoryAssignmentSource.EXPLICIT ||
+                                    resolved.source == CategoryAssignmentSource.DEFAULT
+                            }
+                            val exCategory = assignedCategory != null && config.categoryExemptPackages.contains(app.packageName)
                             val exNightDirect = config.downtime.exemptPackages.contains(app.packageName)
-                            val exNightCat = resolved.category != null &&
-                                (resolved.source == CategoryAssignmentSource.EXPLICIT || resolved.source == CategoryAssignmentSource.DEFAULT) &&
-                                config.downtime.exemptCategoryIds.contains(resolved.category.id)
+                            val exNightCat = assignedCategory != null &&
+                                config.downtime.exemptCategoryIds.contains(assignedCategory.id)
                             if (exGlobal || exDevice) {
                                 StatusBadge(
                                     text = stringResource(
@@ -738,6 +790,13 @@ private fun AppRowCard(
                                             else -> R.string.controls_cat_badge_exempt_device
                                         }
                                     ),
+                                    textColor = ext.onSuccessContainer,
+                                    backgroundColor = ext.successContainer
+                                )
+                            }
+                            if (exCategory) {
+                                StatusBadge(
+                                    text = stringResource(R.string.apps_badge_exempt_category),
                                     textColor = ext.onSuccessContainer,
                                     backgroundColor = ext.successContainer
                                 )
@@ -775,6 +834,26 @@ private fun AppRowCard(
             },
             colors = ListItemDefaults.colors(containerColor = Color.Transparent)
         )
+        if (overrideMin != null) {
+            val usedSec = summary.byPackage[app.packageName]?.usedSeconds ?: 0
+            val appProgress = UsageProgressPolicy.compute(
+                usedSeconds = usedSec,
+                limitSeconds = overrideMin * 60,
+                warningThresholdSeconds = config.warningThresholdMinutes * 60
+            )
+            val appBarColor = when (appProgress.status) {
+                UsageProgressStatus.BLOCKED -> MaterialTheme.colorScheme.error
+                UsageProgressStatus.WARNING -> ext.warning
+                else -> MaterialTheme.colorScheme.primary
+            }
+            Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) {
+                HorizontalUsageBar(
+                    progress = appProgress.fraction,
+                    color = appBarColor,
+                    height = 5.dp
+                )
+            }
+        }
     }
 }
 
@@ -785,19 +864,27 @@ private fun AppAssignmentBottomSheet(
     repo: AppRepository,
     categories: List<CategoryRule>,
     defaultCategory: CategoryRule?,
+    globalExemptCategoryIds: Set<String>,
+    deviceExemptCategoryIds: Set<String>,
     downtimeExemptCategoryIds: Set<String>,
     initialMode: AppAssignmentMode,
     initialOverrideMinutes: Int?,
+    initialExemptFromGlobal: Boolean,
+    initialExemptFromDevice: Boolean,
+    initialExemptFromCategory: Boolean,
     initialDowntimeExempt: Boolean,
     isExplicitlyConfigured: Boolean,
     isUninstalledManual: Boolean,
-    onSave: (AppAssignmentMode, Int?, Boolean) -> Unit,
+    onSave: (AppAssignmentMode, Int?, Boolean, Boolean, Boolean, Boolean) -> Unit,
     onRemove: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var chosenMode by remember { mutableStateOf(initialMode) }
     var overrideMinutes by remember { mutableStateOf<Int?>(LimitSliderPolicy.normalizeStoredLimit(initialOverrideMinutes)) }
+    var exemptFromGlobal by remember { mutableStateOf(initialExemptFromGlobal) }
+    var exemptFromDevice by remember { mutableStateOf(initialExemptFromDevice) }
+    var exemptFromCategory by remember { mutableStateOf(initialExemptFromCategory) }
     var nightExempt by remember { mutableStateOf(initialDowntimeExempt) }
     val appIcon = remember(app.packageName) { repo.getAppIconBitmap(app.packageName) }
     val ext = TempoTheme.extended
@@ -906,13 +993,142 @@ private fun AppAssignmentBottomSheet(
                 unlimitedLabel = stringResource(R.string.limit_slider_app_unlimited)
             )
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             val effectiveCategory = when (val m = chosenMode) {
                 is AppAssignmentMode.Category -> categories.firstOrNull { it.id == m.categoryId }
                 is AppAssignmentMode.Default -> defaultCategory?.takeIf { it.enabled }
                 is AppAssignmentMode.Exempt -> null
             }
             val isAlwaysFree = chosenMode is AppAssignmentMode.Exempt
+            val globalExemptViaCat = !isAlwaysFree && effectiveCategory != null &&
+                globalExemptCategoryIds.contains(effectiveCategory.id)
+            val deviceExemptViaCat = !isAlwaysFree && effectiveCategory != null &&
+                deviceExemptCategoryIds.contains(effectiveCategory.id)
+
+            if (overrideMinutes == null) {
+                SurfaceCard(
+                    containerColor = ext.cardNestedContainer,
+                    border = BorderStroke(1.dp, ext.cardBorder)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            stringResource(R.string.unlimited_counting_header),
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            stringResource(
+                                if (isAlwaysFree) R.string.unlimited_count_always_free_note
+                                else R.string.unlimited_counting_app_desc
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val countTotalChecked = !isAlwaysFree && !globalExemptViaCat && !exemptFromGlobal
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    stringResource(R.string.unlimited_count_in_total_title),
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    when {
+                                        isAlwaysFree -> stringResource(R.string.unlimited_count_in_total_off)
+                                        globalExemptViaCat -> stringResource(
+                                            R.string.unlimited_count_exempt_via_category,
+                                            effectiveCategory!!.name
+                                        )
+                                        countTotalChecked -> stringResource(R.string.unlimited_count_in_total_on)
+                                        else -> stringResource(R.string.unlimited_count_in_total_off)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Switch(
+                                checked = countTotalChecked,
+                                enabled = !isAlwaysFree && !globalExemptViaCat,
+                                onCheckedChange = { checked -> exemptFromGlobal = !checked }
+                            )
+                        }
+                        val countDeviceChecked = !isAlwaysFree && !deviceExemptViaCat && !exemptFromDevice
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    stringResource(R.string.unlimited_count_in_device_title),
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    when {
+                                        isAlwaysFree -> stringResource(R.string.unlimited_count_in_device_off)
+                                        deviceExemptViaCat -> stringResource(
+                                            R.string.unlimited_count_exempt_via_category,
+                                            effectiveCategory!!.name
+                                        )
+                                        countDeviceChecked -> stringResource(R.string.unlimited_count_in_device_on)
+                                        else -> stringResource(R.string.unlimited_count_in_device_off)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Switch(
+                                checked = countDeviceChecked,
+                                enabled = !isAlwaysFree && !deviceExemptViaCat,
+                                onCheckedChange = { checked -> exemptFromDevice = !checked }
+                            )
+                        }
+                        if (effectiveCategory != null) {
+                            val countCatChecked = !isAlwaysFree && !exemptFromCategory
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        stringResource(
+                                            R.string.unlimited_count_in_category_title,
+                                            effectiveCategory.name
+                                        ),
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    Text(
+                                        stringResource(
+                                            if (countCatChecked) R.string.unlimited_count_in_category_on
+                                            else R.string.unlimited_count_in_category_off,
+                                            effectiveCategory.name
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Switch(
+                                    checked = countCatChecked,
+                                    enabled = !isAlwaysFree,
+                                    onCheckedChange = { checked -> exemptFromCategory = !checked }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             val exemptViaCategory = !isAlwaysFree && effectiveCategory != null &&
                 downtimeExemptCategoryIds.contains(effectiveCategory.id)
             Text(
@@ -970,7 +1186,16 @@ private fun AppAssignmentBottomSheet(
 
             Spacer(Modifier.height(4.dp))
             Button(
-                onClick = { onSave(chosenMode, overrideMinutes, nightExempt) },
+                onClick = {
+                    onSave(
+                        chosenMode,
+                        overrideMinutes,
+                        exemptFromGlobal,
+                        exemptFromDevice,
+                        exemptFromCategory,
+                        nightExempt
+                    )
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)

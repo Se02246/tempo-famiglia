@@ -1,6 +1,8 @@
 package it.mereu.tempofamiglia.domain
 
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -17,6 +19,31 @@ enum class ChartGranularity {
     WEEK,
     MONTH
 }
+
+enum class BreakdownBarReference {
+    PERIOD_LIMIT,
+    DEVICE_PERIOD_LIMIT,
+    CATEGORY_SHARE,
+    DEVICE_TOTAL_SHARE,
+    UNLIMITED_NO_LIMIT
+}
+
+data class PeriodLimitSummary(
+    val totalLimitSeconds: Int,
+    val periodDays: Int,
+    val uniformDailyLimitSeconds: Int?
+)
+
+data class BreakdownBarMetrics(
+    val usedSeconds: Int,
+    val referenceSeconds: Int?,
+    val fraction: Float,
+    val percent: Int?,
+    val referenceType: BreakdownBarReference,
+    val categorySharePercent: Int?,
+    val periodDays: Int = 1,
+    val uniformDailyLimitSeconds: Int? = null
+)
 
 data class PreviousPeriodStats(
     val fromKey: String,
@@ -104,12 +131,16 @@ data class StatsReport(
 )
 
 object StatsEngine {
+    val ROME_ZONE: ZoneId = ZoneId.of("Europe/Rome")
     val RETENTION_DAYS: Int? = null
     const val MAX_SPAN_DAYS = 3660
     const val UNCATEGORIZED_CATEGORY_ID = "__uncategorized__"
     const val DEFAULT_UNCATEGORIZED_NAME = "Senza categoria"
     private const val ESTIMATED_BYTES_PER_RECORD = 115L
     private val DAY_KEY_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+
+    fun romeDayKeyForEpochMs(epochMs: Long): String =
+        Instant.ofEpochMilli(epochMs).atZone(ROME_ZONE).toLocalDate().toString()
 
     fun isValidDayKey(dayKey: String): Boolean =
         DAY_KEY_REGEX.matches(dayKey) && runCatching { LocalDate.parse(dayKey) }.isSuccess
@@ -644,7 +675,11 @@ object StatsEngine {
                 dayKey = d.dayKey,
                 totalSeconds = secs,
                 byCategory = if (categoryId != null) d.byCategory.filterKeys { it == categoryId } else d.byCategory,
-                byDevice = if (deviceId != null) d.byDevice.filterKeys { it == deviceId } else d.byDevice,
+                byDevice = when {
+                    deviceId != null -> d.byDevice.filterKeys { it == deviceId }
+                    categoryId != null -> if (secs > 0 && d.byDevice.size == 1) mapOf(d.byDevice.keys.first() to secs) else emptyMap()
+                    else -> d.byDevice
+                },
                 byPackage = d.byPackage
             )
         }
@@ -655,6 +690,132 @@ object StatsEngine {
             fromKey = report.fromKey,
             toKey = report.toKey,
             allTime = report.allTime,
+            previousPeriod = null
+        )
+    }
+
+    fun mergeCachedReportWithLiveUsage(
+        cached: StatsReport,
+        todayKey: String,
+        unsyncedLocalDeltas: List<UsageDelta>,
+        config: FamilyConfig,
+        localDeviceId: String,
+        localDeviceName: String,
+        remoteTotals: RemoteTotals? = null,
+        deviceNames: Map<String, String> = emptyMap(),
+        uncategorizedLabel: String = DEFAULT_UNCATEGORIZED_NAME
+    ): StatsReport {
+        val effectiveToday = if (isValidDayKey(todayKey)) todayKey else cached.todayKey
+        val allDeviceNames = buildMap {
+            cached.byDevice.forEach { (id, d) -> put(id, d.deviceName) }
+            putAll(deviceNames)
+            if (localDeviceId.isNotBlank()) put(localDeviceId, localDeviceName)
+        }
+        val activeDeltas = unsyncedLocalDeltas.filter { !it.synced && it.seconds > 0 && isValidDayKey(it.dayKey) }
+        val hasRemoteToday = remoteTotals != null &&
+            remoteTotals.dayKey == effectiveToday &&
+            remoteTotals.byDevicePackageSeconds.isNotEmpty()
+
+        if (cached.records.isNotEmpty() || cached.totalSeconds == 0) {
+            var mergedRecords = normalizeRecords(cached.records)
+            if (hasRemoteToday) {
+                val existingTodayByDevPkg = mutableMapOf<String, Int>()
+                for (r in mergedRecords) {
+                    if (r.dayKey == effectiveToday) {
+                        val k = "${r.deviceId}|${r.packageName}"
+                        existingTodayByDevPkg[k] = (existingTodayByDevPkg[k] ?: 0) + r.seconds
+                    }
+                }
+                val additions = mutableListOf<DailyUsageRecord>()
+                for ((devId, pkgMap) in remoteTotals!!.byDevicePackageSeconds) {
+                    for ((pkg, remoteSecs) in pkgMap) {
+                        if (remoteSecs <= 0) continue
+                        val existingSecs = existingTodayByDevPkg["$devId|$pkg"] ?: 0
+                        if (remoteSecs > existingSecs) {
+                            additions.add(
+                                DailyUsageRecord(
+                                    dayKey = effectiveToday,
+                                    deviceId = devId,
+                                    packageName = pkg,
+                                    categoryId = LimitEngine.findCategoryForPackage(config, pkg)?.id,
+                                    seconds = remoteSecs - existingSecs
+                                )
+                            )
+                        }
+                    }
+                }
+                if (additions.isNotEmpty()) {
+                    mergedRecords = normalizeRecords(mergedRecords + additions)
+                }
+            }
+            for (d in activeDeltas) {
+                val resolvedCat = d.categoryId ?: LimitEngine.findCategoryForPackage(config, d.packageName)?.id
+                mergedRecords = foldDeltaIntoRecords(mergedRecords, d, localDeviceId, resolvedCat, effectiveToday)
+            }
+            return buildReportFromRecords(
+                records = mergedRecords,
+                config = config,
+                deviceId = localDeviceId,
+                deviceName = localDeviceName,
+                todayKey = effectiveToday,
+                fromKey = "",
+                toKey = effectiveToday,
+                allTime = true,
+                isLocalOnly = cached.isLocalOnly,
+                deviceNames = allDeviceNames,
+                uncategorizedLabel = uncategorizedLabel
+            )
+        }
+
+        // Legacy fallback when cached report has no granular records
+        val dayMap = linkedMapOf<String, DayStatsEntry>()
+        cached.daysList.forEach { dayMap[it.dayKey] = it }
+        if (cached.toKey.isNotBlank() && isValidDayKey(cached.toKey) && effectiveToday > cached.toKey) {
+            dayKeysBetween(shiftDayKey(cached.toKey, 1L), effectiveToday).forEach { k ->
+                dayMap.putIfAbsent(k, DayStatsEntry(k, 0))
+            }
+        }
+        for (d in activeDeltas) {
+            val prev = dayMap[d.dayKey] ?: DayStatsEntry(d.dayKey, 0)
+            val catId = d.categoryId
+                ?: LimitEngine.findCategoryForPackage(config, d.packageName)?.id
+                ?: UNCATEGORIZED_CATEGORY_ID
+            val nextByCat = prev.byCategory.toMutableMap()
+            nextByCat[catId] = (nextByCat[catId] ?: 0) + d.seconds
+            val nextByDev = prev.byDevice.toMutableMap()
+            nextByDev[localDeviceId] = (nextByDev[localDeviceId] ?: 0) + d.seconds
+            val nextByPkg = prev.byPackage.toMutableMap()
+            nextByPkg[d.packageName] = (nextByPkg[d.packageName] ?: 0) + d.seconds
+            dayMap[d.dayKey] = prev.copy(
+                totalSeconds = prev.totalSeconds + d.seconds,
+                byCategory = nextByCat,
+                byDevice = nextByDev,
+                byPackage = nextByPkg
+            )
+        }
+        val sortedDays = dayMap.values.sortedBy { it.dayKey }
+        val fromKey = sortedDays.firstOrNull()?.dayKey ?: effectiveToday
+        val toKey = sortedDays.lastOrNull()?.dayKey ?: effectiveToday
+        val baseWithNames = cached.copy(
+            todayKey = effectiveToday,
+            byCategory = cached.byCategory.toMutableMap().apply {
+                config.categories.forEach { c ->
+                    putIfAbsent(c.id, CategoryStatsEntry(c.id, c.name, 0))
+                }
+            },
+            byDevice = cached.byDevice.toMutableMap().apply {
+                allDeviceNames.forEach { (id, name) ->
+                    putIfAbsent(id, DeviceStatsEntry(id, name, 0))
+                }
+            }
+        )
+        return aggregateDaysList(
+            report = baseWithNames,
+            filteredDays = sortedDays,
+            keySet = sortedDays.map { it.dayKey }.toSet(),
+            fromKey = fromKey,
+            toKey = toKey,
+            allTime = cached.allTime,
             previousPeriod = null
         )
     }
@@ -770,14 +931,337 @@ object StatsEngine {
 
     fun niceYAxisMaxSeconds(maxSeconds: Int): Int {
         val safe = maxSeconds.coerceAtLeast(0)
+        if (safe == 0) return 600
         val presets = intArrayOf(
-            1800, 3600, 7200, 10800, 14400, 21600, 28800, 43200, 57600, 86400
+            120, 240, 360, 600, 1200, 1800, 3600, 7200, 10800, 14400, 21600, 28800, 43200, 57600, 86400
         )
         for (p in presets) {
             if (safe <= p) return p
         }
         val step = 14400
         return ceil(safe.toDouble() / step.toDouble()).toInt() * step
+    }
+
+    fun barHeightFraction(valueSeconds: Int, yAxisMaxSeconds: Int): Float {
+        if (valueSeconds <= 0 || yAxisMaxSeconds <= 0) return 0f
+        return (valueSeconds.toFloat() / yAxisMaxSeconds.toFloat()).coerceIn(0f, 1f)
+    }
+
+    fun formatChartDayLabel(
+        dayKey: String,
+        todayKey: String,
+        todayLabel: String = "Oggi",
+        yesterdayLabel: String = "Ieri"
+    ): String {
+        val today = runCatching { LocalDate.parse(todayKey) }.getOrNull() ?: return dayKey
+        val d = runCatching { LocalDate.parse(dayKey) }.getOrNull() ?: return dayKey
+        return when (d) {
+            today -> todayLabel
+            today.minusDays(1) -> if (yesterdayLabel.length <= 5) yesterdayLabel else "%02d/%02d".format(d.dayOfMonth, d.monthValue)
+            else -> "%02d/%02d".format(d.dayOfMonth, d.monthValue)
+        }
+    }
+
+    fun buildCategoryChartPoints(report: StatsReport, categoryId: String): List<ChartBucketPoint> {
+        val hasRecords = report.records.isNotEmpty()
+        val dayByDevice = mutableMapOf<String, MutableMap<String, Int>>()
+        val dayByPackage = mutableMapOf<String, MutableMap<String, Int>>()
+        if (hasRecords) {
+            for (r in report.records) {
+                val effCat = r.categoryId ?: UNCATEGORIZED_CATEGORY_ID
+                if (effCat != categoryId || r.seconds <= 0) continue
+                val dMap = dayByDevice.getOrPut(r.dayKey) { mutableMapOf() }
+                dMap[r.deviceId] = (dMap[r.deviceId] ?: 0) + r.seconds
+                val pMap = dayByPackage.getOrPut(r.dayKey) { mutableMapOf() }
+                pMap[r.packageName] = (pMap[r.packageName] ?: 0) + r.seconds
+            }
+        }
+        val singleCatDeviceId = report.byCategory[categoryId]?.byDevice?.keys?.singleOrNull()
+        return buildChartPoints(
+            daysList = report.daysList,
+            valueSelector = { d -> d.byCategory[categoryId] ?: 0 },
+            categorySelector = { d ->
+                val v = d.byCategory[categoryId] ?: 0
+                if (v > 0) mapOf(categoryId to v) else emptyMap()
+            },
+            deviceSelector = { d ->
+                val v = d.byCategory[categoryId] ?: 0
+                when {
+                    v <= 0 -> emptyMap()
+                    hasRecords -> dayByDevice[d.dayKey] ?: emptyMap()
+                    singleCatDeviceId != null -> mapOf(singleCatDeviceId to v)
+                    d.byDevice.size == 1 -> mapOf(d.byDevice.keys.first() to v)
+                    else -> emptyMap()
+                }
+            },
+            packageSelector = { d ->
+                val v = d.byCategory[categoryId] ?: 0
+                if (v > 0 && hasRecords) dayByPackage[d.dayKey] ?: emptyMap() else emptyMap()
+            }
+        )
+    }
+
+    fun buildDeviceChartPoints(report: StatsReport, deviceId: String): List<ChartBucketPoint> {
+        val hasRecords = report.records.isNotEmpty()
+        val dayByCategory = mutableMapOf<String, MutableMap<String, Int>>()
+        val dayByPackage = mutableMapOf<String, MutableMap<String, Int>>()
+        if (hasRecords) {
+            for (r in report.records) {
+                if (r.deviceId != deviceId || r.seconds <= 0) continue
+                val effCat = r.categoryId ?: UNCATEGORIZED_CATEGORY_ID
+                val cMap = dayByCategory.getOrPut(r.dayKey) { mutableMapOf() }
+                cMap[effCat] = (cMap[effCat] ?: 0) + r.seconds
+                val pMap = dayByPackage.getOrPut(r.dayKey) { mutableMapOf() }
+                pMap[r.packageName] = (pMap[r.packageName] ?: 0) + r.seconds
+            }
+        }
+        val singleDevCatId = report.byDevice[deviceId]?.byCategory?.keys?.singleOrNull()
+        return buildChartPoints(
+            daysList = report.daysList,
+            valueSelector = { d -> d.byDevice[deviceId] ?: 0 },
+            categorySelector = { d ->
+                val v = d.byDevice[deviceId] ?: 0
+                when {
+                    v <= 0 -> emptyMap()
+                    hasRecords -> dayByCategory[d.dayKey] ?: emptyMap()
+                    singleDevCatId != null -> mapOf(singleDevCatId to v)
+                    d.byCategory.size == 1 -> mapOf(d.byCategory.keys.first() to v)
+                    else -> emptyMap()
+                }
+            },
+            deviceSelector = { d ->
+                val v = d.byDevice[deviceId] ?: 0
+                if (v > 0) mapOf(deviceId to v) else emptyMap()
+            },
+            packageSelector = { d ->
+                val v = d.byDevice[deviceId] ?: 0
+                if (v > 0 && hasRecords) dayByPackage[d.dayKey] ?: emptyMap() else emptyMap()
+            }
+        )
+    }
+
+    fun buildAppChartPoints(report: StatsReport, packageName: String): List<ChartBucketPoint> {
+        val hasRecords = report.records.isNotEmpty()
+        val dayByDevice = mutableMapOf<String, MutableMap<String, Int>>()
+        if (hasRecords) {
+            for (r in report.records) {
+                if (r.packageName != packageName || r.seconds <= 0) continue
+                val dMap = dayByDevice.getOrPut(r.dayKey) { mutableMapOf() }
+                dMap[r.deviceId] = (dMap[r.deviceId] ?: 0) + r.seconds
+            }
+        }
+        val singlePkgDeviceId = report.byPackage[packageName]?.byDevice?.keys?.singleOrNull()
+        return buildChartPoints(
+            daysList = report.daysList,
+            valueSelector = { d -> d.byPackage[packageName] ?: 0 },
+            categorySelector = { emptyMap() },
+            deviceSelector = { d ->
+                val v = d.byPackage[packageName] ?: 0
+                when {
+                    v <= 0 -> emptyMap()
+                    hasRecords -> dayByDevice[d.dayKey] ?: emptyMap()
+                    singlePkgDeviceId != null -> mapOf(singlePkgDeviceId to v)
+                    d.byDevice.size == 1 -> mapOf(d.byDevice.keys.first() to v)
+                    else -> emptyMap()
+                }
+            },
+            packageSelector = { d ->
+                val v = d.byPackage[packageName] ?: 0
+                if (v > 0) mapOf(packageName to v) else emptyMap()
+            }
+        )
+    }
+
+    fun computeCategoryPeriodLimitSummary(
+        category: CategoryRule?,
+        config: FamilyConfig,
+        dayKeys: List<String>
+    ): PeriodLimitSummary? {
+        if (category == null || !category.enabled || dayKeys.isEmpty()) return null
+        var totalMinutes = 0
+        val distinctDaily = mutableSetOf<Int>()
+        for (dayKey in dayKeys) {
+            val dow = runCatching { LocalDate.parse(dayKey).dayOfWeek.value }.getOrNull() ?: return null
+            val limitMin = LimitEngine.effectiveCategoryLimitMinutes(category, config, dayKey, dow) ?: return null
+            totalMinutes += limitMin
+            distinctDaily.add(limitMin)
+        }
+        return PeriodLimitSummary(
+            totalLimitSeconds = totalMinutes * 60,
+            periodDays = dayKeys.size,
+            uniformDailyLimitSeconds = if (distinctDaily.size == 1) distinctDaily.first() * 60 else null
+        )
+    }
+
+    fun computeCategoryPeriodLimitSeconds(
+        category: CategoryRule?,
+        config: FamilyConfig,
+        dayKeys: List<String>
+    ): Int? = computeCategoryPeriodLimitSummary(category, config, dayKeys)?.totalLimitSeconds
+
+    fun computeDevicePeriodLimitSummary(
+        deviceId: String,
+        config: FamilyConfig,
+        dayKeys: List<String>
+    ): PeriodLimitSummary? {
+        if (dayKeys.isEmpty()) return null
+        var totalMinutes = 0
+        val distinctDaily = mutableSetOf<Int>()
+        for (dayKey in dayKeys) {
+            val dow = runCatching { LocalDate.parse(dayKey).dayOfWeek.value }.getOrNull() ?: return null
+            val limitMin = LimitEngine.effectiveDeviceLimitMinutes(config, deviceId, dayKey, dow) ?: return null
+            totalMinutes += limitMin
+            distinctDaily.add(limitMin)
+        }
+        return PeriodLimitSummary(
+            totalLimitSeconds = totalMinutes * 60,
+            periodDays = dayKeys.size,
+            uniformDailyLimitSeconds = if (distinctDaily.size == 1) distinctDaily.first() * 60 else null
+        )
+    }
+
+    fun computeDevicePeriodLimitSeconds(
+        deviceId: String,
+        config: FamilyConfig,
+        dayKeys: List<String>
+    ): Int? = computeDevicePeriodLimitSummary(deviceId, config, dayKeys)?.totalLimitSeconds
+
+    fun computeCategoryDeviceBar(
+        deviceCategorySeconds: Int,
+        categoryPeriodTotalSeconds: Int,
+        deviceCount: Int,
+        categoryPeriodLimitSeconds: Int?,
+        devicePeriodLimitSeconds: Int?,
+        devicePeriodTotalSeconds: Int,
+        periodDays: Int = 1,
+        uniformDailyLimitSeconds: Int? = null,
+        devicePeriodDays: Int = periodDays,
+        deviceUniformDailyLimitSeconds: Int? = null
+    ): BreakdownBarMetrics {
+        val safeUsed = deviceCategorySeconds.coerceAtLeast(0)
+        val catSharePct = if (categoryPeriodTotalSeconds > 0) {
+            ((safeUsed * 100.0) / categoryPeriodTotalSeconds).roundToInt().coerceIn(0, 100)
+        } else 0
+        return when {
+            categoryPeriodLimitSeconds != null -> {
+                val p = UsageProgressPolicy.compute(safeUsed, categoryPeriodLimitSeconds)
+                BreakdownBarMetrics(
+                    usedSeconds = safeUsed,
+                    referenceSeconds = categoryPeriodLimitSeconds,
+                    fraction = p.fraction,
+                    percent = p.percent,
+                    referenceType = BreakdownBarReference.PERIOD_LIMIT,
+                    categorySharePercent = catSharePct,
+                    periodDays = periodDays.coerceAtLeast(1),
+                    uniformDailyLimitSeconds = uniformDailyLimitSeconds
+                )
+            }
+            deviceCount > 1 && categoryPeriodTotalSeconds > 0 -> {
+                val frac = (safeUsed.toFloat() / categoryPeriodTotalSeconds.toFloat()).coerceIn(0f, 1f)
+                BreakdownBarMetrics(
+                    usedSeconds = safeUsed,
+                    referenceSeconds = categoryPeriodTotalSeconds,
+                    fraction = frac,
+                    percent = catSharePct,
+                    referenceType = BreakdownBarReference.CATEGORY_SHARE,
+                    categorySharePercent = catSharePct,
+                    periodDays = periodDays.coerceAtLeast(1)
+                )
+            }
+            devicePeriodLimitSeconds != null -> {
+                val p = UsageProgressPolicy.compute(safeUsed, devicePeriodLimitSeconds)
+                BreakdownBarMetrics(
+                    usedSeconds = safeUsed,
+                    referenceSeconds = devicePeriodLimitSeconds,
+                    fraction = p.fraction,
+                    percent = p.percent,
+                    referenceType = BreakdownBarReference.DEVICE_PERIOD_LIMIT,
+                    categorySharePercent = catSharePct,
+                    periodDays = devicePeriodDays.coerceAtLeast(1),
+                    uniformDailyLimitSeconds = deviceUniformDailyLimitSeconds
+                )
+            }
+            devicePeriodTotalSeconds > safeUsed && devicePeriodTotalSeconds > 0 -> {
+                val frac = (safeUsed.toFloat() / devicePeriodTotalSeconds.toFloat()).coerceIn(0f, 1f)
+                val pct = if (safeUsed == 0) 0 else ((safeUsed * 100.0) / devicePeriodTotalSeconds).roundToInt().coerceIn(1, 99)
+                BreakdownBarMetrics(
+                    usedSeconds = safeUsed,
+                    referenceSeconds = devicePeriodTotalSeconds,
+                    fraction = frac,
+                    percent = pct,
+                    referenceType = BreakdownBarReference.DEVICE_TOTAL_SHARE,
+                    categorySharePercent = catSharePct,
+                    periodDays = periodDays.coerceAtLeast(1)
+                )
+            }
+            else -> {
+                val p = UsageProgressPolicy.compute(safeUsed, null)
+                BreakdownBarMetrics(
+                    usedSeconds = safeUsed,
+                    referenceSeconds = null,
+                    fraction = p.fraction,
+                    percent = null,
+                    referenceType = BreakdownBarReference.UNLIMITED_NO_LIMIT,
+                    categorySharePercent = catSharePct,
+                    periodDays = periodDays.coerceAtLeast(1)
+                )
+            }
+        }
+    }
+
+    fun computeDeviceCategoryBar(
+        categoryDeviceSeconds: Int,
+        devicePeriodTotalSeconds: Int,
+        categoryCount: Int,
+        categoryPeriodLimitSeconds: Int?,
+        periodDays: Int = 1,
+        uniformDailyLimitSeconds: Int? = null
+    ): BreakdownBarMetrics {
+        val safeUsed = categoryDeviceSeconds.coerceAtLeast(0)
+        return when {
+            categoryPeriodLimitSeconds != null -> {
+                val p = UsageProgressPolicy.compute(safeUsed, categoryPeriodLimitSeconds)
+                BreakdownBarMetrics(
+                    usedSeconds = safeUsed,
+                    referenceSeconds = categoryPeriodLimitSeconds,
+                    fraction = p.fraction,
+                    percent = p.percent,
+                    referenceType = BreakdownBarReference.PERIOD_LIMIT,
+                    categorySharePercent = null,
+                    periodDays = periodDays.coerceAtLeast(1),
+                    uniformDailyLimitSeconds = uniformDailyLimitSeconds
+                )
+            }
+            devicePeriodTotalSeconds > safeUsed || (categoryCount > 1 && devicePeriodTotalSeconds > 0) -> {
+                val frac = if (devicePeriodTotalSeconds > 0) {
+                    (safeUsed.toFloat() / devicePeriodTotalSeconds.toFloat()).coerceIn(0f, 1f)
+                } else 0f
+                val pct = if (devicePeriodTotalSeconds > 0) {
+                    ((safeUsed * 100.0) / devicePeriodTotalSeconds).roundToInt().coerceIn(0, 100)
+                } else 0
+                BreakdownBarMetrics(
+                    usedSeconds = safeUsed,
+                    referenceSeconds = devicePeriodTotalSeconds,
+                    fraction = frac,
+                    percent = pct,
+                    referenceType = BreakdownBarReference.DEVICE_TOTAL_SHARE,
+                    categorySharePercent = pct,
+                    periodDays = periodDays.coerceAtLeast(1)
+                )
+            }
+            else -> {
+                val p = UsageProgressPolicy.compute(safeUsed, null)
+                BreakdownBarMetrics(
+                    usedSeconds = safeUsed,
+                    referenceSeconds = null,
+                    fraction = p.fraction,
+                    percent = null,
+                    referenceType = BreakdownBarReference.UNLIMITED_NO_LIMIT,
+                    categorySharePercent = null,
+                    periodDays = periodDays.coerceAtLeast(1)
+                )
+            }
+        }
     }
 
     fun buildChartPoints(

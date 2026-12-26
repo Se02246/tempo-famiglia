@@ -40,6 +40,9 @@ object JsonCodec {
         put("globalExemptPackages", JSONArray().apply {
             config.globalExemptPackages.sorted().forEach { put(it) }
         })
+        put("globalExemptDeviceIds", JSONArray().apply {
+            config.globalExemptDeviceIds.sorted().forEach { put(it) }
+        })
         if (config.deviceDailyLimitMinutes == null) {
             put("deviceDailyLimitMinutes", JSONObject.NULL)
         } else {
@@ -80,6 +83,9 @@ object JsonCodec {
         }
         put("exemptPackages", JSONArray().apply {
             config.exemptPackages.sorted().forEach { put(it) }
+        })
+        put("categoryExemptPackages", JSONArray().apply {
+            config.categoryExemptPackages.sorted().forEach { put(it) }
         })
         put("categories", JSONArray().apply {
             config.categories.forEach { put(categoryToJson(it)) }
@@ -304,6 +310,8 @@ object JsonCodec {
 
         val globalExemptCategoryIds = parseStringSet(obj.optJSONArray("globalExemptCategoryIds")).filter { it in validCategoryIds }.toSet()
         val globalExemptPackages = parseStringSet(obj.optJSONArray("globalExemptPackages"))
+        val globalExemptDeviceIds = parseStringSet(obj.optJSONArray("globalExemptDeviceIds"))
+        val categoryExemptPackages = parseStringSet(obj.optJSONArray("categoryExemptPackages"))
         val deviceExemptCategoryIds = parseStringSet(obj.optJSONArray("deviceExemptCategoryIds")).filter { it in validCategoryIds }.toSet()
         val deviceExemptPackages = parseStringSet(obj.optJSONArray("deviceExemptPackages"))
 
@@ -330,6 +338,7 @@ object JsonCodec {
                 globalDailyLimitMinutes = if (obj.isNull("globalDailyLimitMinutes")) null else obj.optInt("globalDailyLimitMinutes"),
                 globalExemptCategoryIds = globalExemptCategoryIds,
                 globalExemptPackages = globalExemptPackages,
+                globalExemptDeviceIds = globalExemptDeviceIds,
                 deviceDailyLimitMinutes = if (!obj.has("deviceDailyLimitMinutes") || obj.isNull("deviceDailyLimitMinutes")) null else obj.optInt("deviceDailyLimitMinutes").coerceAtLeast(0),
                 devicePerDayLimits = devPerDay,
                 deviceLimitOverrides = devOverrides,
@@ -338,6 +347,7 @@ object JsonCodec {
                 deviceExemptionsByDevice = deviceExemptionsByDevice,
                 defaultCategoryId = validDefaultCatId,
                 exemptPackages = exemptPackages - explicitPkgs,
+                categoryExemptPackages = categoryExemptPackages,
                 categories = categories,
                 appOverrides = appOverrides,
                 downtime = downtime,

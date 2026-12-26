@@ -16,9 +16,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import it.mereu.tempofamiglia.data.AppRepository
 import it.mereu.tempofamiglia.domain.DeviceRolePolicy
+import it.mereu.tempofamiglia.engine.MonitorController
 import it.mereu.tempofamiglia.engine.MonitorForegroundService
 import it.mereu.tempofamiglia.ui.TempoFamigliaApp
 import it.mereu.tempofamiglia.ui.theme.TempoFamigliaTheme
+import it.mereu.tempofamiglia.widget.TempoWidgetProvider
 
 class MainActivity : ComponentActivity() {
 
@@ -31,6 +33,9 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.decorView.isForceDarkAllowed = false
+        }
 
         val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
@@ -91,6 +96,21 @@ class MainActivity : ComponentActivity() {
                 setContentView(splash)
             }
         }, 200)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val appCtx = applicationContext
+        val repo = runCatching { AppRepository.get(appCtx) }.getOrNull() ?: return
+        repo.store.refreshDayKey()
+        if (repo.state.value.isFirstRunCompleted) {
+            Thread {
+                runCatching {
+                    MonitorController.flushPendingIfInitialized()
+                    TempoWidgetProvider.refreshAll(appCtx)
+                }
+            }.start()
+        }
     }
 
     private fun startApp() {

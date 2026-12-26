@@ -109,6 +109,7 @@ export function createDefaultConfig(nowMs = Date.now(), deviceId = 'seed') {
     globalDailyLimitMinutes: null,
     globalExemptCategoryIds: [],
     globalExemptPackages: [],
+    globalExemptDeviceIds: [],
     deviceDailyLimitMinutes: null,
     devicePerDayLimits: {},
     deviceLimitOverrides: {},
@@ -117,6 +118,7 @@ export function createDefaultConfig(nowMs = Date.now(), deviceId = 'seed') {
     deviceExemptionsByDevice: {},
     defaultCategoryId: null,
     exemptPackages: [],
+    categoryExemptPackages: [],
     categories: [
       {
         id: 'giochi',

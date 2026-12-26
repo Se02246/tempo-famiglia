@@ -70,11 +70,14 @@ import it.mereu.tempofamiglia.R
 import it.mereu.tempofamiglia.data.AppRepository
 import it.mereu.tempofamiglia.data.LocalStore
 import it.mereu.tempofamiglia.data.StoreSnapshot
+import it.mereu.tempofamiglia.domain.BreakdownBarReference
 import it.mereu.tempofamiglia.domain.CategoryAssignmentSource
 import it.mereu.tempofamiglia.domain.DailySummary
 import it.mereu.tempofamiglia.domain.LimitEngine
 import it.mereu.tempofamiglia.domain.StatsEngine
 import it.mereu.tempofamiglia.domain.StatsPeriod
+import it.mereu.tempofamiglia.domain.UsageProgressPolicy
+import it.mereu.tempofamiglia.domain.UsageProgressStatus
 import it.mereu.tempofamiglia.ui.UiStrings
 import it.mereu.tempofamiglia.ui.components.AppIconImage
 import it.mereu.tempofamiglia.ui.components.CategoryIconBadge
@@ -124,8 +127,10 @@ fun StatsDetailView(
 
     val report = remember(
         snapshot.cachedStatsReport,
+        snapshot.remoteTotals,
         snapshot.localRecords,
         snapshot.deltas,
+        snapshot.pendingDelta,
         statsPeriod,
         snapshot.todayDayKey,
         snapshot.activeGroupId
@@ -190,6 +195,7 @@ fun StatsDetailView(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
                 title = {
@@ -204,6 +210,7 @@ fun StatsDetailView(
                         Text(
                             text = topBarTitle,
                             style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -228,7 +235,10 @@ fun StatsDetailView(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground,
+                    navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
+                    actionIconContentColor = MaterialTheme.colorScheme.onBackground
                 )
             )
         }
@@ -236,6 +246,7 @@ fun StatsDetailView(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -314,6 +325,26 @@ fun StatsDetailView(
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary
                                 )
+                                if (!isUncategorized && catTotal != null && catTotal.enabled) {
+                                    val catDisplayed = if (catTotal.limitSeconds != null) catTotal.countedSeconds else catTotal.usedSeconds
+                                    val catProgress = UsageProgressPolicy.compute(
+                                        usedSeconds = catDisplayed,
+                                        limitSeconds = catTotal.limitSeconds,
+                                        warningThresholdSeconds = snapshot.config.warningThresholdMinutes * 60,
+                                        enabled = catTotal.enabled
+                                    )
+                                    val catBarColor = when (catProgress.status) {
+                                        UsageProgressStatus.BLOCKED -> MaterialTheme.colorScheme.error
+                                        UsageProgressStatus.WARNING -> TempoTheme.extended.warning
+                                        else -> catColor
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    HorizontalUsageBar(
+                                        progress = catProgress.fraction,
+                                        color = catBarColor,
+                                        height = 6.dp
+                                    )
+                                }
                             }
                         )
                     }
@@ -321,18 +352,7 @@ fun StatsDetailView(
                     SectionHeader(title = stringResource(R.string.stats_trend_period, periodDisplayLabel))
                     SurfaceCard {
                         val chartPoints = remember(report, destination.categoryId) {
-                            StatsEngine.buildChartPoints(
-                                daysList = report.daysList,
-                                previousDailyTotals = if (report.previousPeriod != null) {
-                                    // Per categoria mostriamo la linea precedente solo quando abbiamo dati totali del periodo
-                                    null
-                                } else null,
-                                valueSelector = { d -> d.byCategory[destination.categoryId] ?: 0 },
-                                categorySelector = { d ->
-                                    val v = d.byCategory[destination.categoryId] ?: 0
-                                    if (v > 0) mapOf(destination.categoryId to v) else emptyMap()
-                                }
-                            )
+                            StatsEngine.buildCategoryChartPoints(report, destination.categoryId)
                         }
                         val comparison = remember(report, destination.categoryId, catStats) {
                             report.previousPeriod?.let { prev ->
@@ -368,15 +388,101 @@ fun StatsDetailView(
 
                     val devEntries = (catStats?.byDevice ?: emptyMap()).entries.sortedByDescending { it.value }
                     if (devEntries.isNotEmpty()) {
+                        val periodDayKeys = remember(report.daysList) { report.daysList.map { it.dayKey } }
+                        val catPeriodLimitSummary = remember(catRule, snapshot.config, periodDayKeys, isUncategorized) {
+                            if (isUncategorized) null
+                            else StatsEngine.computeCategoryPeriodLimitSummary(catRule, snapshot.config, periodDayKeys)
+                        }
+                        val catPeriodTotal = (catStats?.totalSeconds ?: devEntries.sumOf { it.value }).coerceAtLeast(0)
                         SectionHeader(title = stringResource(R.string.stats_by_device_label, periodDisplayLabel))
                         SurfaceCard {
-                            val maxDev = devEntries.maxOfOrNull { it.value }?.coerceAtLeast(1) ?: 1
                             Column(
                                 modifier = Modifier.padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 devEntries.forEach { (devId, secs) ->
                                     val devName = deviceNames[devId] ?: devId
+                                    val devPeriodLimitSummary = StatsEngine.computeDevicePeriodLimitSummary(
+                                        devId,
+                                        snapshot.config,
+                                        periodDayKeys
+                                    )
+                                    val devPeriodTotalSec = report.byDevice[devId]?.totalSeconds ?: secs
+                                    val barMetrics = StatsEngine.computeCategoryDeviceBar(
+                                        deviceCategorySeconds = secs,
+                                        categoryPeriodTotalSeconds = catPeriodTotal,
+                                        deviceCount = devEntries.size,
+                                        categoryPeriodLimitSeconds = catPeriodLimitSummary?.totalLimitSeconds,
+                                        devicePeriodLimitSeconds = devPeriodLimitSummary?.totalLimitSeconds,
+                                        devicePeriodTotalSeconds = devPeriodTotalSec,
+                                        periodDays = catPeriodLimitSummary?.periodDays ?: periodDayKeys.size.coerceAtLeast(1),
+                                        uniformDailyLimitSeconds = catPeriodLimitSummary?.uniformDailyLimitSeconds,
+                                        devicePeriodDays = devPeriodLimitSummary?.periodDays ?: periodDayKeys.size.coerceAtLeast(1),
+                                        deviceUniformDailyLimitSeconds = devPeriodLimitSummary?.uniformDailyLimitSeconds
+                                    )
+                                    val barLabel = when (barMetrics.referenceType) {
+                                        BreakdownBarReference.PERIOD_LIMIT -> {
+                                            val ref = barMetrics.referenceSeconds ?: 0
+                                            when {
+                                                ref <= 0 -> stringResource(R.string.stats_bar_ref_cat_limit_blocked)
+                                                barMetrics.periodDays <= 1 -> stringResource(
+                                                    R.string.stats_bar_ref_cat_limit_1d,
+                                                    barMetrics.percent ?: 0,
+                                                    LimitEngine.formatDuration(ref)
+                                                )
+                                                barMetrics.uniformDailyLimitSeconds != null -> stringResource(
+                                                    R.string.stats_bar_ref_cat_limit_daily,
+                                                    barMetrics.percent ?: 0,
+                                                    barMetrics.periodDays,
+                                                    LimitEngine.formatDuration(ref),
+                                                    LimitEngine.formatDuration(barMetrics.uniformDailyLimitSeconds)
+                                                )
+                                                else -> stringResource(
+                                                    R.string.stats_bar_ref_cat_limit,
+                                                    barMetrics.percent ?: 0,
+                                                    barMetrics.periodDays,
+                                                    LimitEngine.formatDuration(ref)
+                                                )
+                                            }
+                                        }
+                                        BreakdownBarReference.DEVICE_PERIOD_LIMIT -> {
+                                            val ref = barMetrics.referenceSeconds ?: 0
+                                            when {
+                                                ref <= 0 -> stringResource(R.string.stats_bar_ref_dev_limit_blocked)
+                                                barMetrics.periodDays <= 1 -> stringResource(
+                                                    R.string.stats_bar_ref_dev_limit_1d,
+                                                    barMetrics.percent ?: 0,
+                                                    LimitEngine.formatDuration(ref)
+                                                )
+                                                barMetrics.uniformDailyLimitSeconds != null -> stringResource(
+                                                    R.string.stats_bar_ref_dev_limit_daily,
+                                                    barMetrics.percent ?: 0,
+                                                    barMetrics.periodDays,
+                                                    LimitEngine.formatDuration(ref),
+                                                    LimitEngine.formatDuration(barMetrics.uniformDailyLimitSeconds)
+                                                )
+                                                else -> stringResource(
+                                                    R.string.stats_bar_ref_dev_limit,
+                                                    barMetrics.percent ?: 0,
+                                                    barMetrics.periodDays,
+                                                    LimitEngine.formatDuration(ref)
+                                                )
+                                            }
+                                        }
+                                        BreakdownBarReference.CATEGORY_SHARE -> stringResource(
+                                            R.string.stats_bar_ref_cat_share,
+                                            barMetrics.percent ?: 0,
+                                            LimitEngine.formatDuration(barMetrics.referenceSeconds ?: 0)
+                                        )
+                                        BreakdownBarReference.DEVICE_TOTAL_SHARE -> stringResource(
+                                            R.string.stats_bar_ref_dev_total_share,
+                                            barMetrics.percent ?: 0,
+                                            devName,
+                                            LimitEngine.formatDuration(barMetrics.referenceSeconds ?: 0)
+                                        )
+                                        BreakdownBarReference.UNLIMITED_NO_LIMIT ->
+                                            stringResource(R.string.stats_bar_ref_unlimited_cat_only)
+                                    }
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -392,10 +498,15 @@ fun StatsDetailView(
                                                 devName,
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface,
                                                 modifier = Modifier.weight(1f)
                                             )
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(LimitEngine.formatDuration(secs), style = MaterialTheme.typography.labelLarge)
+                                                Text(
+                                                    LimitEngine.formatDuration(secs),
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
                                                 Icon(
                                                     Icons.Rounded.KeyboardArrowRight,
                                                     contentDescription = stringResource(R.string.today_open_device_cd),
@@ -405,9 +516,14 @@ fun StatsDetailView(
                                             }
                                         }
                                         HorizontalUsageBar(
-                                            secs.toFloat() / maxDev.toFloat(),
+                                            barMetrics.fraction,
                                             catColor,
                                             6.dp
+                                        )
+                                        Text(
+                                            text = barLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
@@ -445,6 +561,7 @@ fun StatsDetailView(
                                         Text(
                                             label,
                                             style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -452,14 +569,16 @@ fun StatsDetailView(
                                     supportingContent = {
                                         Text(
                                             stringResource(R.string.stats_today_no_limit, LimitEngine.formatDuration(todayApp)),
-                                            style = MaterialTheme.typography.bodySmall
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     },
                                     trailingContent = {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
                                                 LimitEngine.formatDuration(periodApp),
-                                                style = MaterialTheme.typography.labelLarge
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MaterialTheme.colorScheme.onSurface
                                             )
                                             Icon(
                                                 Icons.Rounded.KeyboardArrowRight,
@@ -468,7 +587,12 @@ fun StatsDetailView(
                                             )
                                         }
                                     },
-                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                                    colors = ListItemDefaults.colors(
+                                        containerColor = Color.Transparent,
+                                        headlineColor = MaterialTheme.colorScheme.onSurface,
+                                        supportingColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        trailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 )
                                 if (idx < sortedPkgs.lastIndex) {
                                     HorizontalDivider(
@@ -519,6 +643,13 @@ fun StatsDetailView(
                             },
                             modifier = Modifier.padding(20.dp),
                             extraContent = {
+                                val devCountedToday = summary.byDeviceCountedSeconds[destination.deviceId] ?: todayUsed
+                                val devLimitSec = LimitEngine.effectiveDeviceLimitMinutes(
+                                    config = snapshot.config,
+                                    deviceId = destination.deviceId,
+                                    dayKey = LocalStore.currentRomeDayKey(),
+                                    dayOfWeek = LocalStore.currentRomeDayOfWeek()
+                                )?.times(60)
                                 Text(
                                     stringResource(R.string.stats_today_no_limit, LimitEngine.formatDuration(todayUsed)),
                                     style = MaterialTheme.typography.bodyMedium,
@@ -533,6 +664,23 @@ fun StatsDetailView(
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary
                                 )
+                                val devDisplayed = if (devLimitSec != null) devCountedToday else todayUsed
+                                val devProgress = UsageProgressPolicy.compute(
+                                    usedSeconds = devDisplayed,
+                                    limitSeconds = devLimitSec,
+                                    warningThresholdSeconds = snapshot.config.warningThresholdMinutes * 60
+                                )
+                                val devBarColor = when (devProgress.status) {
+                                    UsageProgressStatus.BLOCKED -> MaterialTheme.colorScheme.error
+                                    UsageProgressStatus.WARNING -> TempoTheme.extended.warning
+                                    else -> primaryColor
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                HorizontalUsageBar(
+                                    progress = devProgress.fraction,
+                                    color = devBarColor,
+                                    height = 6.dp
+                                )
                             }
                         )
                     }
@@ -540,26 +688,7 @@ fun StatsDetailView(
                     SectionHeader(title = stringResource(R.string.stats_daily_history_label, periodDisplayLabel))
                     SurfaceCard {
                         val chartPoints = remember(report, destination.deviceId) {
-                            StatsEngine.buildChartPoints(
-                                daysList = report.daysList,
-                                valueSelector = { d -> d.byDevice[destination.deviceId] ?: 0 },
-                                categorySelector = { d ->
-                                    if (report.records.isNotEmpty()) {
-                                        val map = mutableMapOf<String, Int>()
-                                        report.records.forEach { r ->
-                                            if (r.dayKey == d.dayKey && r.deviceId == destination.deviceId) {
-                                                val effCat = r.categoryId ?: StatsEngine.UNCATEGORIZED_CATEGORY_ID
-                                                map[effCat] = (map[effCat] ?: 0) + r.seconds
-                                            }
-                                        }
-                                        map
-                                    } else emptyMap()
-                                },
-                                deviceSelector = { d ->
-                                    val v = d.byDevice[destination.deviceId] ?: 0
-                                    if (v > 0) mapOf(destination.deviceId to v) else emptyMap()
-                                }
-                            )
+                            StatsEngine.buildDeviceChartPoints(report, destination.deviceId)
                         }
                         val comparison = remember(report, destination.deviceId, devStats) {
                             report.previousPeriod?.let { prev ->
@@ -595,9 +724,10 @@ fun StatsDetailView(
 
                     val catEntries = (devStats?.byCategory ?: emptyMap()).entries.sortedByDescending { it.value }
                     if (catEntries.isNotEmpty()) {
+                        val periodDayKeys = remember(report.daysList) { report.daysList.map { it.dayKey } }
+                        val devPeriodTotal = (devStats?.totalSeconds ?: catEntries.sumOf { it.value }).coerceAtLeast(0)
                         SectionHeader(title = stringResource(R.string.stats_categories_on_device_label, periodDisplayLabel))
                         SurfaceCard {
-                            val maxC = catEntries.maxOfOrNull { it.value }?.coerceAtLeast(1) ?: 1
                             Column(
                                 modifier = Modifier.padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -606,6 +736,52 @@ fun StatsDetailView(
                                     val isUncat = catId == StatsEngine.UNCATEGORIZED_CATEGORY_ID
                                     val cRule = if (isUncat) null else snapshot.config.categories.firstOrNull { it.id == catId }
                                     val col = if (isUncat) uncategorizedColor else parseHexColor(cRule?.colorHex, primaryColor)
+                                    val catPeriodLimitSummary = if (isUncat) null
+                                        else StatsEngine.computeCategoryPeriodLimitSummary(
+                                            cRule,
+                                            snapshot.config,
+                                            periodDayKeys
+                                        )
+                                    val barMetrics = StatsEngine.computeDeviceCategoryBar(
+                                        categoryDeviceSeconds = secs,
+                                        devicePeriodTotalSeconds = devPeriodTotal,
+                                        categoryCount = catEntries.size,
+                                        categoryPeriodLimitSeconds = catPeriodLimitSummary?.totalLimitSeconds,
+                                        periodDays = catPeriodLimitSummary?.periodDays ?: periodDayKeys.size.coerceAtLeast(1),
+                                        uniformDailyLimitSeconds = catPeriodLimitSummary?.uniformDailyLimitSeconds
+                                    )
+                                    val barLabel = when (barMetrics.referenceType) {
+                                        BreakdownBarReference.PERIOD_LIMIT -> {
+                                            val ref = barMetrics.referenceSeconds ?: 0
+                                            when {
+                                                ref <= 0 -> stringResource(R.string.stats_bar_ref_cat_limit_blocked)
+                                                barMetrics.periodDays <= 1 -> stringResource(
+                                                    R.string.stats_bar_ref_cat_limit_1d,
+                                                    barMetrics.percent ?: 0,
+                                                    LimitEngine.formatDuration(ref)
+                                                )
+                                                barMetrics.uniformDailyLimitSeconds != null -> stringResource(
+                                                    R.string.stats_bar_ref_cat_limit_daily,
+                                                    barMetrics.percent ?: 0,
+                                                    barMetrics.periodDays,
+                                                    LimitEngine.formatDuration(ref),
+                                                    LimitEngine.formatDuration(barMetrics.uniformDailyLimitSeconds)
+                                                )
+                                                else -> stringResource(
+                                                    R.string.stats_bar_ref_cat_limit,
+                                                    barMetrics.percent ?: 0,
+                                                    barMetrics.periodDays,
+                                                    LimitEngine.formatDuration(ref)
+                                                )
+                                            }
+                                        }
+                                        BreakdownBarReference.DEVICE_TOTAL_SHARE -> stringResource(
+                                            R.string.stats_bar_ref_dev_cat_share,
+                                            barMetrics.percent ?: 0,
+                                            LimitEngine.formatDuration(barMetrics.referenceSeconds ?: 0)
+                                        )
+                                        else -> stringResource(R.string.stats_bar_ref_unlimited_dev_only)
+                                    }
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -621,12 +797,14 @@ fun StatsDetailView(
                                                 categoryNames[catId] ?: catId,
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface,
                                                 modifier = Modifier.weight(1f)
                                             )
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Text(
                                                     LimitEngine.formatDuration(secs),
-                                                    style = MaterialTheme.typography.labelLarge
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = MaterialTheme.colorScheme.onSurface
                                                 )
                                                 Icon(
                                                     Icons.Rounded.KeyboardArrowRight,
@@ -636,7 +814,12 @@ fun StatsDetailView(
                                                 )
                                             }
                                         }
-                                        HorizontalUsageBar(secs.toFloat() / maxC.toFloat(), col, 6.dp)
+                                        HorizontalUsageBar(barMetrics.fraction, col, 6.dp)
+                                        Text(
+                                            text = barLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
                             }
@@ -654,13 +837,19 @@ fun StatsDetailView(
                                     modifier = Modifier.clickable { onNavigate(StatsDestination.App(pkg)) },
                                     leadingContent = { AppIconImage(icon, label, 36.dp) },
                                     headlineContent = {
-                                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            label,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     },
                                     trailingContent = {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
                                                 LimitEngine.formatDuration(secs),
-                                                style = MaterialTheme.typography.labelLarge
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MaterialTheme.colorScheme.onSurface
                                             )
                                             Icon(
                                                 Icons.Rounded.KeyboardArrowRight,
@@ -669,7 +858,12 @@ fun StatsDetailView(
                                             )
                                         }
                                     },
-                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                                    colors = ListItemDefaults.colors(
+                                        containerColor = Color.Transparent,
+                                        headlineColor = MaterialTheme.colorScheme.onSurface,
+                                        supportingColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        trailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 )
                                 if (idx < pkgEntries.lastIndex) {
                                     HorizontalDivider(
@@ -685,8 +879,10 @@ fun StatsDetailView(
                 is StatsDestination.Day -> {
                     val fullReport = remember(
                         snapshot.cachedStatsReport,
+                        snapshot.remoteTotals,
                         snapshot.localRecords,
                         snapshot.deltas,
+                        snapshot.pendingDelta,
                         snapshot.todayDayKey,
                         snapshot.activeGroupId
                     ) {
@@ -752,10 +948,10 @@ fun StatsDetailView(
                                     }
                                     ListItem(
                                         modifier = Modifier.clickable { onNavigate(StatsDestination.Category(catId)) },
-                                        headlineContent = { Text(cName) },
+                                        headlineContent = { Text(cName, color = MaterialTheme.colorScheme.onSurface) },
                                         trailingContent = {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(LimitEngine.formatDuration(secs), style = MaterialTheme.typography.labelLarge)
+                                                Text(LimitEngine.formatDuration(secs), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
                                                 Icon(
                                                     Icons.Rounded.KeyboardArrowRight,
                                                     contentDescription = null,
@@ -763,7 +959,12 @@ fun StatsDetailView(
                                                 )
                                             }
                                         },
-                                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                                        colors = ListItemDefaults.colors(
+                                            containerColor = Color.Transparent,
+                                            headlineColor = MaterialTheme.colorScheme.onSurface,
+                                            supportingColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            trailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     )
                                     if (idx < cats.lastIndex) {
                                         HorizontalDivider(
@@ -785,10 +986,10 @@ fun StatsDetailView(
                                         ?: if (devId == snapshot.deviceId) snapshot.deviceName else devId
                                     ListItem(
                                         modifier = Modifier.clickable { onNavigate(StatsDestination.Device(devId)) },
-                                        headlineContent = { Text(dName) },
+                                        headlineContent = { Text(dName, color = MaterialTheme.colorScheme.onSurface) },
                                         trailingContent = {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(LimitEngine.formatDuration(secs), style = MaterialTheme.typography.labelLarge)
+                                                Text(LimitEngine.formatDuration(secs), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
                                                 Icon(
                                                     Icons.Rounded.KeyboardArrowRight,
                                                     contentDescription = null,
@@ -796,7 +997,12 @@ fun StatsDetailView(
                                                 )
                                             }
                                         },
-                                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                                        colors = ListItemDefaults.colors(
+                                            containerColor = Color.Transparent,
+                                            headlineColor = MaterialTheme.colorScheme.onSurface,
+                                            supportingColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            trailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     )
                                     if (idx < devs.lastIndex) {
                                         HorizontalDivider(
@@ -818,10 +1024,10 @@ fun StatsDetailView(
                                     ListItem(
                                         modifier = Modifier.clickable { onNavigate(StatsDestination.App(pkg)) },
                                         leadingContent = { AppIconImage(icon, label, 36.dp) },
-                                        headlineContent = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        headlineContent = { Text(label, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                         trailingContent = {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(LimitEngine.formatDuration(secs), style = MaterialTheme.typography.labelLarge)
+                                                Text(LimitEngine.formatDuration(secs), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
                                                 Icon(
                                                     Icons.Rounded.KeyboardArrowRight,
                                                     contentDescription = null,
@@ -829,7 +1035,12 @@ fun StatsDetailView(
                                                 )
                                             }
                                         },
-                                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                                        colors = ListItemDefaults.colors(
+                                            containerColor = Color.Transparent,
+                                            headlineColor = MaterialTheme.colorScheme.onSurface,
+                                            supportingColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            trailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     )
                                     if (idx < pkgs.lastIndex) {
                                         HorizontalDivider(
@@ -878,6 +1089,25 @@ fun StatsDetailView(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
+                                val appLimitSec = summary.byPackage[pkg]?.limitSeconds
+                                if (appLimitSec != null) {
+                                    val appProgress = UsageProgressPolicy.compute(
+                                        usedSeconds = todayUsed,
+                                        limitSeconds = appLimitSec,
+                                        warningThresholdSeconds = snapshot.config.warningThresholdMinutes * 60
+                                    )
+                                    val appBarColor = when (appProgress.status) {
+                                        UsageProgressStatus.BLOCKED -> MaterialTheme.colorScheme.error
+                                        UsageProgressStatus.WARNING -> TempoTheme.extended.warning
+                                        else -> appColor
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    HorizontalUsageBar(
+                                        progress = appProgress.fraction,
+                                        color = appBarColor,
+                                        height = 6.dp
+                                    )
+                                }
                             }
                         )
                     }
@@ -904,11 +1134,7 @@ fun StatsDetailView(
                     SectionHeader(title = stringResource(R.string.stats_trend_period, periodDisplayLabel))
                     SurfaceCard {
                         val chartPoints = remember(report, pkg) {
-                            StatsEngine.buildChartPoints(
-                                daysList = report.daysList,
-                                valueSelector = { d -> d.byPackage[pkg] ?: 0 },
-                                categorySelector = { emptyMap() }
-                            )
+                            StatsEngine.buildAppChartPoints(report, pkg)
                         }
                         val comparison = remember(report, pkg, pkgStats) {
                             report.previousPeriod?.let { prev ->
@@ -950,10 +1176,14 @@ fun StatsDetailView(
                                 val dName = deviceNames[devId] ?: devId
                                 ListItem(
                                     modifier = Modifier.clickable { onNavigate(StatsDestination.Device(devId)) },
-                                    headlineContent = { Text(dName) },
+                                    headlineContent = { Text(dName, color = MaterialTheme.colorScheme.onSurface) },
                                     trailingContent = {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(LimitEngine.formatDuration(secs), style = MaterialTheme.typography.labelLarge)
+                                            Text(
+                                                LimitEngine.formatDuration(secs),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
                                             Icon(
                                                 Icons.Rounded.KeyboardArrowRight,
                                                 contentDescription = null,
@@ -961,7 +1191,12 @@ fun StatsDetailView(
                                             )
                                         }
                                     },
-                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                                    colors = ListItemDefaults.colors(
+                                        containerColor = Color.Transparent,
+                                        headlineColor = MaterialTheme.colorScheme.onSurface,
+                                        supportingColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        trailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 )
                                 if (idx < devEntries.lastIndex) {
                                     HorizontalDivider(
@@ -1042,8 +1277,10 @@ private fun FullHistoryContent(
 
     val allReport = remember(
         snapshot.cachedStatsReport,
+        snapshot.remoteTotals,
         snapshot.localRecords,
         snapshot.deltas,
+        snapshot.pendingDelta,
         snapshot.todayDayKey,
         snapshot.activeGroupId
     ) {
@@ -1464,7 +1701,8 @@ private fun FullHistoryContent(
                             Text(
                                 text = if (dayLabel == d.dayKey) dayLabel else "$dayLabel · ${d.dayKey}",
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             val catCount = d.byCategory.count { it.value > 0 }
                             val devCount = d.byDevice.count { it.value > 0 }

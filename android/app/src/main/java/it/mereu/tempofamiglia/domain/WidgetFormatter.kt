@@ -160,15 +160,13 @@ object WidgetFormatter {
 
         val totalLimitSec = summary.globalLimitSeconds
         val totalUsedSec = if (totalLimitSec != null) summary.globalCountedSeconds else summary.totalSeconds
-        val totalWarning = totalLimitSec != null &&
-            totalLimitSec > 0 &&
-            !summary.globalBlocked &&
-            (summary.globalRemainingSeconds ?: Int.MAX_VALUE) <= warningThresholdSec
-        val totalProgressPct = when {
-            totalLimitSec == null -> if (totalUsedSec > 0) 15 else 0
-            totalLimitSec <= 0 -> 100
-            else -> ((totalUsedSec.toFloat() / totalLimitSec.toFloat()) * 100f).toInt().coerceIn(0, 100)
-        }
+        val totalProgress = UsageProgressPolicy.compute(
+            usedSeconds = totalUsedSec,
+            limitSeconds = totalLimitSec,
+            warningThresholdSeconds = warningThresholdSec
+        )
+        val totalWarning = totalProgress.status == UsageProgressStatus.WARNING
+        val totalBlocked = totalProgress.status == UsageProgressStatus.BLOCKED
         val totalValueLabel = when {
             totalLimitSec == null -> "${LimitEngine.formatDuration(totalUsedSec)} · ${strings.unlimitedShort}"
             totalLimitSec <= 0 -> strings.blockedLabel
@@ -176,16 +174,16 @@ object WidgetFormatter {
         }
         val totalDetailLabel = when {
             totalLimitSec == null -> strings.allDevicesNote
-            totalLimitSec <= 0 -> strings.totalReachedLabel
-            summary.globalBlocked -> strings.totalReachedLabel
-            else -> strings.remainingLabel(LimitEngine.formatDuration(summary.globalRemainingSeconds ?: 0))
+            totalLimitSec <= 0 -> strings.blockedLabel
+            totalBlocked -> strings.totalReachedLabel
+            else -> strings.remainingLabel(LimitEngine.formatDuration(totalProgress.remainingSeconds ?: 0))
         }
         val totalSection = WidgetTotalSection(
             title = strings.totalSectionLabel,
             valueLabel = totalValueLabel,
             detailLabel = totalDetailLabel,
-            progressPercent = totalProgressPct,
-            isBlocked = summary.globalBlocked,
+            progressPercent = totalProgress.percent,
+            isBlocked = totalBlocked,
             isWarning = totalWarning
         )
 
@@ -244,14 +242,13 @@ object WidgetFormatter {
                 LimitEngine.effectiveDeviceLimitMinutes(config, devId, dayKey, dayOfWeek)?.times(60)
             }
             val usedSec = if (limitSec != null) countedUsedSec else rawUsedSec
-            val blocked = limitSec != null && usedSec >= limitSec
-            val remSec = limitSec?.let { max(0, it - usedSec) }
-            val warning = limitSec != null && limitSec > 0 && !blocked && remSec != null && remSec <= warningThresholdSec
-            val pct = when {
-                limitSec == null -> if (usedSec > 0) 15 else 0
-                limitSec <= 0 -> 100
-                else -> ((usedSec.toFloat() / limitSec.toFloat()) * 100f).toInt().coerceIn(0, 100)
-            }
+            val devProgress = UsageProgressPolicy.compute(
+                usedSeconds = usedSec,
+                limitSeconds = limitSec,
+                warningThresholdSeconds = warningThresholdSec
+            )
+            val blocked = devProgress.status == UsageProgressStatus.BLOCKED
+            val warning = devProgress.status == UsageProgressStatus.WARNING
             val label = when {
                 limitSec == null -> "${LimitEngine.formatDuration(usedSec)} · ∞"
                 limitSec <= 0 -> strings.blockedLabel
@@ -266,7 +263,7 @@ object WidgetFormatter {
                 name = displayName,
                 isCurrentDevice = isCurrent,
                 timeLabel = label,
-                progressPercent = pct,
+                progressPercent = devProgress.percent,
                 isBlocked = blocked,
                 isWarning = warning
             )
@@ -283,26 +280,30 @@ object WidgetFormatter {
             )
 
         val rows = enabledCats.take(MAX_ROWS).map { cat ->
+            val displayUsed = if (cat.limitSeconds != null) cat.countedSeconds else cat.usedSeconds
+            val catProgress = UsageProgressPolicy.compute(
+                usedSeconds = displayUsed,
+                limitSeconds = cat.limitSeconds,
+                warningThresholdSeconds = warningThresholdSec,
+                enabled = cat.enabled
+            )
+            val blocked = catProgress.status == UsageProgressStatus.BLOCKED
+            val warning = catProgress.status == UsageProgressStatus.WARNING
             val label = when {
-                cat.limitSeconds == null -> "${LimitEngine.formatDuration(cat.usedSeconds)} · ∞"
+                cat.limitSeconds == null -> "${LimitEngine.formatDuration(displayUsed)} · ∞"
                 cat.limitSeconds <= 0 -> strings.blockedLabel
-                cat.blocked -> strings.finishedLabel(
-                    LimitEngine.formatDuration(cat.usedSeconds),
+                blocked -> strings.finishedLabel(
+                    LimitEngine.formatDuration(displayUsed),
                     LimitEngine.formatDuration(cat.limitSeconds)
                 )
-                else -> strings.remainingLabel(LimitEngine.formatDuration(cat.remainingSeconds ?: 0))
-            }
-            val pct = when {
-                cat.limitSeconds == null -> if (cat.usedSeconds > 0) 15 else 0
-                cat.limitSeconds <= 0 -> 100
-                else -> ((cat.usedSeconds.toFloat() / cat.limitSeconds.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                else -> "${LimitEngine.formatDuration(displayUsed)} / ${LimitEngine.formatDuration(cat.limitSeconds)}"
             }
             WidgetCategoryRow(
                 name = cat.name,
                 timeLabel = label,
-                progressPercent = pct,
-                isBlocked = cat.blocked,
-                isWarning = cat.warning
+                progressPercent = catProgress.percent,
+                isBlocked = blocked,
+                isWarning = warning
             )
         }
 

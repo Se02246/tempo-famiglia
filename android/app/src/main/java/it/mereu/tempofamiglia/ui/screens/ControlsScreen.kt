@@ -57,6 +57,7 @@ import it.mereu.tempofamiglia.domain.DeviceRole
 import it.mereu.tempofamiglia.domain.DeviceRolePolicy
 import it.mereu.tempofamiglia.domain.LimitEngine
 import it.mereu.tempofamiglia.domain.PermissionSnapshot
+import it.mereu.tempofamiglia.domain.UsageProgressPolicy
 import it.mereu.tempofamiglia.ui.UiStrings
 import it.mereu.tempofamiglia.ui.components.CategoryGlyph
 import it.mereu.tempofamiglia.ui.components.HierarchyRuleBanner
@@ -96,11 +97,13 @@ fun ControlsScreen(
         globalValueLabel,
         LimitEngine.formatDuration(globalUsedSec)
     )
-    val globalProgress = when {
-        globalLimitSec == null -> null
-        globalLimitSec <= 0 -> 1f
-        else -> (globalUsedSec.toFloat() / globalLimitSec.toFloat()).coerceIn(0f, 1f)
-    }
+    val globalProgress = if (globalLimitSec != null) {
+        UsageProgressPolicy.compute(
+            usedSeconds = globalUsedSec,
+            limitSeconds = globalLimitSec,
+            warningThresholdSeconds = config.warningThresholdMinutes * 60
+        ).fraction
+    } else null
     val globalWarning = globalLimitSec != null && globalLimitSec > 0 && !summary.globalBlocked &&
         (summary.globalRemainingSeconds ?: Int.MAX_VALUE) <= config.warningThresholdMinutes * 60
     val globalAccent = when {
@@ -108,7 +111,9 @@ fun ControlsScreen(
         globalWarning -> ext.warning
         else -> MaterialTheme.colorScheme.primary
     }
-    val globalExemptTotal = config.globalExemptCategoryIds.size + config.globalExemptPackages.size
+    val globalExemptTotal = config.globalExemptCategoryIds.size +
+        config.globalExemptPackages.size +
+        config.globalExemptDeviceIds.size
     val globalExtraNote = buildList {
         if (globalExcludedSec > 0) {
             add(stringResource(R.string.exempt_time_excluded_short, LimitEngine.formatDuration(globalExcludedSec)))
@@ -130,6 +135,15 @@ fun ControlsScreen(
                             R.plurals.exempt_apps_count,
                             config.globalExemptPackages.size,
                             config.globalExemptPackages.size
+                        )
+                    )
+                }
+                if (config.globalExemptDeviceIds.isNotEmpty()) {
+                    add(
+                        pluralStringResource(
+                            R.plurals.exempt_devices_count,
+                            config.globalExemptDeviceIds.size,
+                            config.globalExemptDeviceIds.size
                         )
                     )
                 }
@@ -168,8 +182,11 @@ fun ControlsScreen(
         )
     }
     val deviceProgress = if (!isParentMode && summary.currentDeviceLimitSeconds != null) {
-        if (summary.currentDeviceLimitSeconds <= 0) 1f
-        else (summary.currentDeviceCountedSeconds.toFloat() / summary.currentDeviceLimitSeconds.toFloat()).coerceIn(0f, 1f)
+        UsageProgressPolicy.compute(
+            usedSeconds = summary.currentDeviceCountedSeconds,
+            limitSeconds = summary.currentDeviceLimitSeconds,
+            warningThresholdSeconds = config.warningThresholdMinutes * 60
+        ).fraction
     } else null
     val deviceAccent = when {
         !isParentMode && summary.currentDeviceBlocked -> MaterialTheme.colorScheme.error
@@ -250,6 +267,7 @@ fun ControlsScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
                 title = {
@@ -582,7 +600,7 @@ private fun ControlsIndexCard(
                 HorizontalUsageBar(
                     progress = progress,
                     color = accentColor,
-                    height = 4.dp
+                    height = 6.dp
                 )
             }
         }

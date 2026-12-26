@@ -249,7 +249,7 @@ fun TempoFamigliaApp(
             )
 
             else -> {
-                val summary = remember(snapshot.config, snapshot.deltas, snapshot.remoteTotals, snapshot.todayDayKey, snapshot.activeGroupId) {
+                val summary = remember(snapshot.config, snapshot.deltas, snapshot.pendingDelta, snapshot.remoteTotals, snapshot.todayDayKey, snapshot.activeGroupId) {
                     repo.currentSummary(snapshot)
                 }
                 val activeTab = MainTab.entries[navState.tabIndex.coerceIn(0, MainTab.entries.lastIndex)]
@@ -266,6 +266,7 @@ fun TempoFamigliaApp(
 
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
+                    contentColor = MaterialTheme.colorScheme.onBackground,
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                     bottomBar = {
@@ -409,6 +410,7 @@ fun TempoFamigliaApp(
                                         MainTab.APPS -> AppsScreen(
                                             repo = repo,
                                             snapshot = snapshot,
+                                            summary = summary,
                                             requirePin = ::requirePin,
                                             onShowMessage = ::showSnackbar
                                         )

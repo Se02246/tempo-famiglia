@@ -172,6 +172,20 @@ object LimitEngine {
                 )
             }
 
+    fun isDeviceExemptFromGlobalLimit(config: FamilyConfig, deviceId: String): Boolean =
+        deviceId.isNotBlank() && config.globalExemptDeviceIds.contains(deviceId)
+
+    fun isPackageExemptFromCategoryLimit(
+        config: FamilyConfig,
+        packageName: String,
+        selfPackageName: String = "it.mereu.tempofamiglia",
+        launcherPackages: Set<String> = emptySet()
+    ): Boolean {
+        if (isExemptPackage(packageName, selfPackageName, launcherPackages)) return true
+        if (config.exemptPackages.contains(packageName)) return true
+        return config.categoryExemptPackages.contains(packageName)
+    }
+
     fun isPackageExemptFromGlobalLimit(
         config: FamilyConfig,
         packageName: String,
@@ -450,18 +464,54 @@ object LimitEngine {
 
         val totalSeconds = packageSeconds.values.sum()
         var globalCountedSeconds = 0
+        if (remoteTotals != null && remoteTotals.dayKey == dayKey) {
+            if (remoteTotals.byDevicePackageSeconds.isNotEmpty()) {
+                for ((devId, pkgMap) in remoteTotals.byDevicePackageSeconds) {
+                    if (isDeviceExemptFromGlobalLimit(config, devId)) continue
+                    for ((pkg, secs) in pkgMap) {
+                        if (secs > 0 && !isPackageExemptFromGlobalLimit(config, pkg, selfPackageName, launcherPackages)) {
+                            globalCountedSeconds += secs
+                        }
+                    }
+                }
+            } else {
+                for ((pkg, secs) in remoteTotals.byPackageSeconds) {
+                    if (secs > 0 && !isPackageExemptFromGlobalLimit(config, pkg, selfPackageName, launcherPackages)) {
+                        globalCountedSeconds += secs
+                    }
+                }
+                if (config.globalExemptDeviceIds.isNotEmpty() && remoteTotals.byDeviceSeconds.isNotEmpty()) {
+                    var excludedDevSecs = 0
+                    for (devId in config.globalExemptDeviceIds) {
+                        excludedDevSecs += max(0, remoteTotals.byDeviceSeconds[devId] ?: 0)
+                    }
+                    globalCountedSeconds = max(0, globalCountedSeconds - excludedDevSecs)
+                }
+            }
+        }
+        for (delta in unsyncedLocalDeltas) {
+            if (delta.synced || delta.dayKey != dayKey || delta.seconds <= 0) continue
+            if (!isDeviceExemptFromGlobalLimit(config, localDeviceId) &&
+                !isPackageExemptFromGlobalLimit(config, delta.packageName, selfPackageName, launcherPackages)
+            ) {
+                globalCountedSeconds += delta.seconds
+            }
+        }
+
         var uncategorizedSeconds = 0
         val categorySeconds = mutableMapOf<String, Int>()
+        val categoryCountedSeconds = mutableMapOf<String, Int>()
         for (cat in config.categories) {
             categorySeconds[cat.id] = 0
+            categoryCountedSeconds[cat.id] = 0
         }
         for ((pkg, secs) in packageSeconds) {
-            if (secs > 0 && !isPackageExemptFromGlobalLimit(config, pkg, selfPackageName, launcherPackages)) {
-                globalCountedSeconds += secs
-            }
             val cat = findCategoryForPackage(config, pkg, selfPackageName, launcherPackages)
             if (cat != null) {
                 categorySeconds[cat.id] = (categorySeconds[cat.id] ?: 0) + secs
+                if (secs > 0 && !isPackageExemptFromCategoryLimit(config, pkg, selfPackageName, launcherPackages)) {
+                    categoryCountedSeconds[cat.id] = (categoryCountedSeconds[cat.id] ?: 0) + secs
+                }
             } else if (secs > 0) {
                 uncategorizedSeconds += secs
             }
@@ -487,11 +537,12 @@ object LimitEngine {
 
         for (cat in config.categories) {
             val used = categorySeconds[cat.id] ?: 0
+            val counted = categoryCountedSeconds[cat.id] ?: 0
             val limitMin = effectiveCategoryLimitMinutes(cat, config, dayKey, dayOfWeek)
             val limitSec = limitMin?.times(60)
             val extraSec = max(0, (config.dailyAdjustments[dayKey]?.extraByCategoryMinutes?.get(cat.id) ?: 0) * 60)
-            val remainingSec = limitSec?.let { max(0, it - used) }
-            val blocked = cat.enabled && limitSec != null && used >= limitSec
+            val remainingSec = limitSec?.let { max(0, it - counted) }
+            val blocked = cat.enabled && limitSec != null && counted >= limitSec
             val warning = cat.enabled && limitSec != null && !blocked && remainingSec != null && remainingSec <= warningThresholdSec
 
             byCategory[cat.id] = CategoryTotal(
@@ -505,11 +556,14 @@ object LimitEngine {
                 extraSeconds = extraSec,
                 remainingSeconds = remainingSec,
                 blocked = blocked,
-                warning = warning
+                warning = warning,
+                countedSeconds = counted
             )
             if (blocked) {
                 blockedCategories.add(cat.id)
-                blockedPackages.addAll(cat.packages)
+                blockedPackages.addAll(
+                    cat.packages.filterNot { isPackageExemptFromCategoryLimit(config, it, selfPackageName, launcherPackages) }
+                )
             }
         }
 
@@ -522,10 +576,15 @@ object LimitEngine {
             val catBlocked = cat != null && blockedCategories.contains(cat.id)
             val appBlocked = overrideLimitSec != null && used >= overrideLimitSec
             val systemExempt = isExemptPackage(pkg, selfPackageName, launcherPackages)
-            val exemptFromGlobal = isPackageExemptFromGlobalLimit(config, pkg, selfPackageName, launcherPackages)
+            val exemptFromCategory = isPackageExemptFromCategoryLimit(config, pkg, selfPackageName, launcherPackages)
+            val exemptFromGlobal = isDeviceExemptFromGlobalLimit(config, localDeviceId) ||
+                isPackageExemptFromGlobalLimit(config, pkg, selfPackageName, launcherPackages)
             val exemptFromDevice = isPackageExemptFromDeviceLimit(config, localDeviceId, pkg, selfPackageName, launcherPackages)
             val blocked = !systemExempt && (
-                appBlocked || catBlocked || (globalBlocked && !exemptFromGlobal) || (currentDeviceBlocked && !exemptFromDevice)
+                appBlocked ||
+                    (catBlocked && !exemptFromCategory) ||
+                    (globalBlocked && !exemptFromGlobal) ||
+                    (currentDeviceBlocked && !exemptFromDevice)
                 )
             if (blocked) blockedPackages.add(pkg)
             byPackage[pkg] = PackageTotal(
@@ -593,8 +652,10 @@ object LimitEngine {
             }
         }
 
-        val exemptFromGlobal = isPackageExemptFromGlobalLimit(config, packageName, selfPackageName, launcherPackages)
+        val exemptFromGlobal = isDeviceExemptFromGlobalLimit(config, summary.currentDeviceId) ||
+            isPackageExemptFromGlobalLimit(config, packageName, selfPackageName, launcherPackages)
         val exemptFromDevice = isPackageExemptFromDeviceLimit(config, summary.currentDeviceId, packageName, selfPackageName, launcherPackages)
+        val exemptFromCategory = isPackageExemptFromCategoryLimit(config, packageName, selfPackageName, launcherPackages)
         val warningThresholdSec = max(1, config.warningThresholdMinutes) * 60
 
         // 1. Global daily limit (sum across all devices)
@@ -630,7 +691,7 @@ object LimitEngine {
         }
 
         // 2. Category limit
-        if (category != null && category.enabled) {
+        if (category != null && category.enabled && !exemptFromCategory) {
             val catTotal = summary.byCategory[category.id]
             if (catTotal != null && catTotal.blocked && catTotal.limitSeconds != null) {
                 return BlockDecision(
@@ -641,7 +702,7 @@ object LimitEngine {
                     packageName = packageName,
                     categoryId = category.id,
                     categoryName = category.name,
-                    usedSeconds = catTotal.usedSeconds,
+                    usedSeconds = catTotal.countedSeconds,
                     limitSeconds = catTotal.limitSeconds,
                     remainingSeconds = 0
                 )
@@ -670,7 +731,7 @@ object LimitEngine {
         val candidates = listOfNotNull(
             if (!exemptFromGlobal) summary.globalRemainingSeconds else null,
             if (!exemptFromDevice) summary.currentDeviceRemainingSeconds else null,
-            catTotal?.remainingSeconds,
+            if (!exemptFromCategory) catTotal?.remainingSeconds else null,
             pkgTotal?.limitSeconds?.let { max(0, it - pkgTotal.usedSeconds) }
         )
         val minRemaining = candidates.minOrNull()

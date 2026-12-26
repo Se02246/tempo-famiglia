@@ -72,15 +72,25 @@ class AppRepository private constructor(context: Context) {
         return cachedLauncherPackages
     }
 
+    private fun unsyncedDeltasWithPending(snapshot: StoreSnapshot): List<it.mereu.tempofamiglia.domain.UsageDelta> =
+        buildList {
+            snapshot.deltas.forEach { if (!it.synced) add(it) }
+            val pending = snapshot.pendingDelta
+            if (pending != null && !pending.synced && pending.seconds > 0) {
+                add(pending)
+            }
+        }
+
     fun currentSummary(snapshot: StoreSnapshot = store.state.value): DailySummary {
         val dayKey = LocalStore.currentRomeDayKey()
         val dayOfWeek = LocalStore.currentRomeDayOfWeek()
+        val unsynced = unsyncedDeltasWithPending(snapshot)
         return LimitEngine.computeEffectiveTotals(
             config = snapshot.config,
             dayKey = dayKey,
             dayOfWeek = dayOfWeek,
             remoteTotals = snapshot.remoteTotals,
-            unsyncedLocalDeltas = snapshot.deltas.filter { !it.synced },
+            unsyncedLocalDeltas = unsynced,
             localDeviceId = snapshot.deviceId,
             selfPackageName = appContext.packageName,
             launcherPackages = getLauncherPackages()
@@ -161,7 +171,10 @@ class AppRepository private constructor(context: Context) {
         packageName: String,
         mode: AppAssignmentMode,
         overrideMinutes: Int?,
-        exemptFromDowntime: Boolean
+        exemptFromDowntime: Boolean,
+        exemptFromGlobal: Boolean? = null,
+        exemptFromDevice: Boolean? = null,
+        exemptFromCategory: Boolean? = null
     ) {
         if (mode is AppAssignmentMode.Default || mode is AppAssignmentMode.Exempt) {
             store.dismissSeedSuggestion(packageName)
@@ -169,7 +182,16 @@ class AppRepository private constructor(context: Context) {
         mutateConfig { cfg, now, dev ->
             val withAssign = ConfigMutations.setAppAssignment(cfg, packageName, mode, now, dev)
             val withOverride = ConfigMutations.setAppOverride(withAssign, packageName, overrideMinutes, now, dev)
-            ConfigMutations.setAppDowntimeExempt(withOverride, packageName, exemptFromDowntime, now, dev)
+            val withDowntime = ConfigMutations.setAppDowntimeExempt(withOverride, packageName, exemptFromDowntime, now, dev)
+            ConfigMutations.setAppExemptions(
+                config = withDowntime,
+                packageName = packageName,
+                exemptFromGlobal = exemptFromGlobal,
+                exemptFromDevice = exemptFromDevice,
+                exemptFromCategory = exemptFromCategory,
+                nowMs = now,
+                deviceId = dev
+            )
         }
     }
 
@@ -213,9 +235,10 @@ class AppRepository private constructor(context: Context) {
     fun setDeviceOverride(
         targetDeviceId: String,
         mode: DeviceLimitMode,
-        exemptions: LimitExemptions?
+        exemptions: LimitExemptions?,
+        exemptFromGlobal: Boolean? = null
     ) = mutateConfig { cfg, now, dev ->
-        ConfigMutations.setDeviceOverride(cfg, targetDeviceId, mode, exemptions, now, dev)
+        ConfigMutations.setDeviceOverride(cfg, targetDeviceId, mode, exemptions, now, dev, exemptFromGlobal = exemptFromGlobal)
     }
 
     fun updateDowntime(downtime: DowntimeRule) = mutateConfig { cfg, now, dev ->
@@ -484,15 +507,37 @@ class AppRepository private constructor(context: Context) {
             }
         }
 
+    private fun localRecordsWithPending(snapshot: StoreSnapshot, today: String): List<it.mereu.tempofamiglia.domain.DailyUsageRecord> {
+        val pd = snapshot.pendingDelta ?: return snapshot.localRecords
+        val resolvedCat = pd.categoryId ?: LimitEngine.findCategoryForPackage(snapshot.config, pd.packageName)?.id
+        return StatsEngine.foldDeltaIntoRecords(snapshot.localRecords, pd, snapshot.deviceId, resolvedCat, today)
+    }
+
+    private fun mergedCachedStats(
+        cached: StatsReport,
+        snapshot: StoreSnapshot,
+        today: String
+    ): StatsReport = StatsEngine.mergeCachedReportWithLiveUsage(
+        cached = cached,
+        todayKey = today,
+        unsyncedLocalDeltas = unsyncedDeltasWithPending(snapshot),
+        config = snapshot.config,
+        localDeviceId = snapshot.deviceId,
+        localDeviceName = snapshot.deviceName,
+        remoteTotals = snapshot.remoteTotals,
+        deviceNames = snapshot.devices.associate { it.deviceId to it.deviceName },
+        uncategorizedLabel = appContext.getString(R.string.stats_uncategorized)
+    )
+
     fun currentStatsReport(days: Int = 30, snapshot: StoreSnapshot = store.state.value): StatsReport {
         val today = LocalStore.currentRomeDayKey()
         val cached = snapshot.cachedStatsReport
         if (snapshot.isPaired && cached != null && cached.daysList.isNotEmpty()) {
-            return StatsEngine.sliceReport(cached, days)
+            return StatsEngine.sliceReport(mergedCachedStats(cached, snapshot, today), days)
         }
         return StatsEngine.buildLocalStatsReport(
-            records = snapshot.localRecords,
-            unsyncedDeltas = snapshot.deltas,
+            records = localRecordsWithPending(snapshot, today),
+            unsyncedDeltas = unsyncedDeltasWithPending(snapshot),
             config = snapshot.config,
             deviceId = snapshot.deviceId,
             deviceName = snapshot.deviceName,
@@ -505,11 +550,11 @@ class AppRepository private constructor(context: Context) {
         val today = LocalStore.currentRomeDayKey()
         val cached = snapshot.cachedStatsReport
         if (snapshot.isPaired && cached != null && cached.daysList.isNotEmpty()) {
-            return StatsEngine.sliceReport(cached, period)
+            return StatsEngine.sliceReport(mergedCachedStats(cached, snapshot, today), period)
         }
         return StatsEngine.buildLocalStatsReport(
-            records = snapshot.localRecords,
-            unsyncedDeltas = snapshot.deltas,
+            records = localRecordsWithPending(snapshot, today),
+            unsyncedDeltas = unsyncedDeltasWithPending(snapshot),
             config = snapshot.config,
             deviceId = snapshot.deviceId,
             deviceName = snapshot.deviceName,
@@ -526,11 +571,11 @@ class AppRepository private constructor(context: Context) {
         val today = LocalStore.currentRomeDayKey()
         val cached = snapshot.cachedStatsReport
         if (snapshot.isPaired && cached != null && cached.daysList.isNotEmpty()) {
-            return StatsEngine.sliceReportByDateRange(cached, fromKey, toKey)
+            return StatsEngine.sliceReportByDateRange(mergedCachedStats(cached, snapshot, today), fromKey, toKey)
         }
         return StatsEngine.buildLocalStatsReportForRange(
-            records = snapshot.localRecords,
-            unsyncedDeltas = snapshot.deltas,
+            records = localRecordsWithPending(snapshot, today),
+            unsyncedDeltas = unsyncedDeltasWithPending(snapshot),
             config = snapshot.config,
             deviceId = snapshot.deviceId,
             deviceName = snapshot.deviceName,
@@ -708,6 +753,7 @@ class AppRepository private constructor(context: Context) {
         }
         store.setSyncStatus(syncing = true, error = null)
         var lastError: String? = null
+        var pushedDeltas = false
 
         // 1. Push unsynced deltas (solo in modalità dispositivo controllato)
         if (DeviceRolePolicy.shouldPushUsageDeltas(snap.deviceRole)) {
@@ -719,6 +765,7 @@ class AppRepository private constructor(context: Context) {
                         if (!stillSameGroup()) return false
                         store.markDeltasSynced(batch.map { it.eventId }.toSet())
                         store.saveRemoteTotals(r.data.totals)
+                        pushedDeltas = true
                     }
                     is ApiResult.Err -> {
                         if (!stillSameGroup()) return false
@@ -801,9 +848,15 @@ class AppRepository private constructor(context: Context) {
         if (!stillSameGroup()) return false
 
         return if (lastError == null) {
-            // Aggiorna report statistiche completo permanente ogni ~2 min
+            // Aggiorna report statistiche completo permanente quando ci sono nuovi delta,
+            // cambio giorno o cache scaduta (> ~2 min)
             val nowMs = System.currentTimeMillis()
-            if (nowMs - lastStatsFetchMs >= 120_000L) {
+            val cachedReport = store.state.value.cachedStatsReport
+            val shouldFetchStats = pushedDeltas ||
+                cachedReport == null ||
+                cachedReport.todayKey != LocalStore.currentRomeDayKey() ||
+                nowMs - lastStatsFetchMs >= 120_000L
+            if (shouldFetchStats) {
                 when (val sr = syncClient.fetchStats(snap.serverUrl, token, all = true)) {
                     is ApiResult.Ok -> {
                         if (!stillSameGroup()) return false
@@ -873,7 +926,7 @@ class AppRepository private constructor(context: Context) {
     }
 
     companion object {
-        const val APP_VERSION = "1.22"
+        const val APP_VERSION = "1.27"
 
         @Volatile
         private var instance: AppRepository? = null

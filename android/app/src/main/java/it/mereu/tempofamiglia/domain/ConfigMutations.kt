@@ -223,9 +223,10 @@ object ConfigMutations {
         val inOverrides = clearOverride && config.appOverrides.containsKey(pkg)
         val inGlobalExempt = config.globalExemptPackages.contains(pkg)
         val inDeviceExempt = config.deviceExemptPackages.contains(pkg)
+        val inCategoryExempt = config.categoryExemptPackages.contains(pkg)
         val inByDeviceExempt = config.deviceExemptionsByDevice.values.any { pkg in it.packages }
         val inDowntimeExempt = config.downtime.exemptPackages.contains(pkg)
-        if (!inAnyCategory && !inExempt && !inOverrides && !inGlobalExempt && !inDeviceExempt && !inByDeviceExempt && !inDowntimeExempt) return config
+        if (!inAnyCategory && !inExempt && !inOverrides && !inGlobalExempt && !inDeviceExempt && !inCategoryExempt && !inByDeviceExempt && !inDowntimeExempt) return config
         val nextCategories = if (inAnyCategory) {
             config.categories.map { cat ->
                 if (cat.packages.contains(pkg)) cat.copy(packages = cat.packages.filterNot { it == pkg }) else cat
@@ -237,6 +238,7 @@ object ConfigMutations {
         val nextOverrides = if (inOverrides) config.appOverrides - pkg else config.appOverrides
         val nextGlobalExemptPkgs = if (inGlobalExempt) config.globalExemptPackages - pkg else config.globalExemptPackages
         val nextDeviceExemptPkgs = if (inDeviceExempt) config.deviceExemptPackages - pkg else config.deviceExemptPackages
+        val nextCategoryExemptPkgs = if (inCategoryExempt) config.categoryExemptPackages - pkg else config.categoryExemptPackages
         val nextByDeviceExemptions = if (inByDeviceExempt) {
             config.deviceExemptionsByDevice.mapValues { (_, ex) ->
                 if (pkg in ex.packages) ex.copy(packages = ex.packages - pkg) else ex
@@ -256,6 +258,7 @@ object ConfigMutations {
                 appOverrides = nextOverrides,
                 globalExemptPackages = nextGlobalExemptPkgs,
                 deviceExemptPackages = nextDeviceExemptPkgs,
+                categoryExemptPackages = nextCategoryExemptPkgs,
                 deviceExemptionsByDevice = nextByDeviceExemptions,
                 downtime = nextDowntime
             ),
@@ -368,13 +371,72 @@ object ConfigMutations {
         return touch(config.copy(deviceExemptionsByDevice = next), nowMs, deviceId)
     }
 
+    fun setAppExemptions(
+        config: FamilyConfig,
+        packageName: String,
+        exemptFromGlobal: Boolean? = null,
+        exemptFromDevice: Boolean? = null,
+        exemptFromCategory: Boolean? = null,
+        nowMs: Long,
+        deviceId: String
+    ): FamilyConfig {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return config
+        val nextGlobal = when (exemptFromGlobal) {
+            true -> config.globalExemptPackages + pkg
+            false -> config.globalExemptPackages - pkg
+            null -> config.globalExemptPackages
+        }
+        val nextDevice = when (exemptFromDevice) {
+            true -> config.deviceExemptPackages + pkg
+            false -> config.deviceExemptPackages - pkg
+            null -> config.deviceExemptPackages
+        }
+        val nextCategory = when (exemptFromCategory) {
+            true -> config.categoryExemptPackages + pkg
+            false -> config.categoryExemptPackages - pkg
+            null -> config.categoryExemptPackages
+        }
+        if (nextGlobal == config.globalExemptPackages &&
+            nextDevice == config.deviceExemptPackages &&
+            nextCategory == config.categoryExemptPackages
+        ) {
+            return config
+        }
+        return touch(
+            config.copy(
+                globalExemptPackages = nextGlobal,
+                deviceExemptPackages = nextDevice,
+                categoryExemptPackages = nextCategory
+            ),
+            nowMs,
+            deviceId
+        )
+    }
+
+    fun setDeviceGlobalExempt(
+        config: FamilyConfig,
+        targetDeviceId: String,
+        exempt: Boolean,
+        nowMs: Long,
+        deviceId: String
+    ): FamilyConfig {
+        val key = targetDeviceId.trim()
+        if (key.isEmpty()) return config
+        val currently = config.globalExemptDeviceIds.contains(key)
+        if (currently == exempt) return config
+        val next = if (exempt) config.globalExemptDeviceIds + key else config.globalExemptDeviceIds - key
+        return touch(config.copy(globalExemptDeviceIds = next), nowMs, deviceId)
+    }
+
     fun setDeviceOverride(
         config: FamilyConfig,
         targetDeviceId: String,
         mode: DeviceLimitMode,
         exemptions: LimitExemptions?,
         nowMs: Long,
-        deviceId: String
+        deviceId: String,
+        exemptFromGlobal: Boolean? = null
     ): FamilyConfig {
         val key = targetDeviceId.trim()
         if (key.isEmpty()) return config
@@ -390,10 +452,16 @@ object ConfigMutations {
         } else {
             nextExemptions[key] = normalizeExemptions(config, exemptions.categoryIds, exemptions.packages)
         }
+        val nextGlobalExemptDevices = when (exemptFromGlobal) {
+            true -> config.globalExemptDeviceIds + key
+            false -> config.globalExemptDeviceIds - key
+            null -> config.globalExemptDeviceIds
+        }
         return touch(
             config.copy(
                 deviceLimitOverrides = nextLimits,
-                deviceExemptionsByDevice = nextExemptions
+                deviceExemptionsByDevice = nextExemptions,
+                globalExemptDeviceIds = nextGlobalExemptDevices
             ),
             nowMs,
             deviceId

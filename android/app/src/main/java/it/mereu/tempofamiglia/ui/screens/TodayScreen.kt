@@ -1,5 +1,6 @@
 package it.mereu.tempofamiglia.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -70,7 +71,10 @@ import it.mereu.tempofamiglia.domain.LimitEngine
 import it.mereu.tempofamiglia.domain.PermissionSnapshot
 import it.mereu.tempofamiglia.domain.StatsEngine
 import it.mereu.tempofamiglia.domain.StatsPeriod
+import it.mereu.tempofamiglia.domain.UnlimitedCountingPolicy
 import it.mereu.tempofamiglia.domain.UsageMode
+import it.mereu.tempofamiglia.domain.UsageProgressPolicy
+import it.mereu.tempofamiglia.domain.UsageProgressStatus
 import it.mereu.tempofamiglia.ui.UiStrings
 import it.mereu.tempofamiglia.ui.components.AppIconImage
 import it.mereu.tempofamiglia.ui.components.CategoryIconBadge
@@ -118,8 +122,10 @@ fun TodayScreen(
     var compareEnabled by remember { mutableStateOf(false) }
     val statsReport = remember(
         snapshot.cachedStatsReport,
+        snapshot.remoteTotals,
         snapshot.localRecords,
         snapshot.deltas,
+        snapshot.pendingDelta,
         statsPeriod,
         snapshot.todayDayKey,
         snapshot.activeGroupId
@@ -155,6 +161,7 @@ fun TodayScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         topBar = {
             TopAppBar(
                 title = {
@@ -244,7 +251,10 @@ fun TodayScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground,
+                    navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
+                    actionIconContentColor = MaterialTheme.colorScheme.onBackground
                 )
             )
         }
@@ -252,6 +262,7 @@ fun TodayScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -369,20 +380,17 @@ fun TodayScreen(
 
                     val totalLimitSec = summary.globalLimitSeconds
                     val totalDisplayedSec = if (totalLimitSec != null) summary.globalCountedSeconds else summary.totalSeconds
-                    val totalExcludedSec = (summary.totalSeconds - summary.globalCountedSeconds).coerceAtLeast(0)
-                    val totalWarning = totalLimitSec != null &&
-                        totalLimitSec > 0 &&
-                        !summary.globalBlocked &&
-                        (summary.globalRemainingSeconds ?: Int.MAX_VALUE) <= config.warningThresholdMinutes * 60
-                    val totalAccent = when {
-                        summary.globalBlocked -> MaterialTheme.colorScheme.error
-                        totalWarning -> ext.warning
+                    val globalExcludedSec = (summary.totalSeconds - summary.globalCountedSeconds).coerceAtLeast(0)
+                    val totalProgress = UsageProgressPolicy.compute(
+                        usedSeconds = totalDisplayedSec,
+                        limitSeconds = totalLimitSec,
+                        warningThresholdSeconds = config.warningThresholdMinutes * 60
+                    )
+                    val totalWarning = totalProgress.status == UsageProgressStatus.WARNING
+                    val totalAccent = when (totalProgress.status) {
+                        UsageProgressStatus.BLOCKED -> MaterialTheme.colorScheme.error
+                        UsageProgressStatus.WARNING -> ext.warning
                         else -> MaterialTheme.colorScheme.primary
-                    }
-                    val totalProgress = when {
-                        totalLimitSec == null -> if (totalDisplayedSec > 0) 0.15f else 0f
-                        totalLimitSec <= 0 -> 1f
-                        else -> (totalDisplayedSec.toFloat() / totalLimitSec.toFloat()).coerceIn(0f, 1f)
                     }
 
                     Row(
@@ -409,16 +417,6 @@ fun TodayScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (totalLimitSec != null && totalExcludedSec > 0) {
-                                Text(
-                                    text = stringResource(
-                                        R.string.exempt_time_excluded_note,
-                                        LimitEngine.formatDuration(totalExcludedSec)
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
                         }
                         when {
                             summary.globalBlocked -> StatusBadge(
@@ -446,7 +444,7 @@ fun TodayScreen(
                     }
 
                     HorizontalUsageBar(
-                        progress = totalProgress,
+                        progress = totalProgress.fraction,
                         color = totalAccent,
                         height = 16.dp
                     )
@@ -456,20 +454,23 @@ fun TodayScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val baseTotalStatus = when {
+                            totalLimitSec == null -> stringResource(R.string.today_total_unlimited_desc)
+                            totalLimitSec <= 0 -> stringResource(R.string.today_total_blocked_desc)
+                            summary.globalBlocked -> stringResource(R.string.today_global_reached)
+                            else -> stringResource(
+                                R.string.today_remaining,
+                                LimitEngine.formatDuration(totalProgress.remainingSeconds ?: 0)
+                            )
+                        }
+                        val totalStatusText = if (totalLimitSec != null && globalExcludedSec > 0) {
+                            "$baseTotalStatus · ${stringResource(R.string.exempt_time_excluded_short, LimitEngine.formatDuration(globalExcludedSec))}"
+                        } else baseTotalStatus
                         Text(
-                            text = when {
-                                totalLimitSec == null -> stringResource(R.string.today_total_unlimited_desc)
-                                totalLimitSec <= 0 -> stringResource(R.string.today_total_blocked_desc)
-                                summary.globalBlocked -> stringResource(R.string.today_global_reached)
-                                else -> stringResource(
-                                    R.string.today_remaining,
-                                    LimitEngine.formatDuration(summary.globalRemainingSeconds ?: 0)
-                                )
-                            },
+                            text = totalStatusText,
                             style = MaterialTheme.typography.bodySmall,
                             color = if (summary.globalBlocked) MaterialTheme.colorScheme.error
                             else MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.Medium,
                             modifier = Modifier.weight(1f)
                         )
                         if (totalLimitSec != null) {
@@ -521,22 +522,22 @@ fun TodayScreen(
                         val devRawUsed = summary.byDeviceSeconds[devId] ?: 0
                         val devCountedUsed = summary.byDeviceCountedSeconds[devId] ?: devRawUsed
                         val resolved = LimitEngine.resolveDeviceLimit(config, devId, dayKey, dayOfWeek)
+                        val devUnlimitedState = UnlimitedCountingPolicy.resolveDevice(config, devId, dayKey, dayOfWeek)
                         val devLimitSec = resolved.effectiveDeviceMinutes?.times(60)
                         val devUsed = if (devLimitSec != null) devCountedUsed else devRawUsed
                         val devExcludedSec = (devRawUsed - devCountedUsed).coerceAtLeast(0)
-                        val devBlocked = devLimitSec != null && devUsed >= devLimitSec
-                        val devRemaining = devLimitSec?.let { (it - devUsed).coerceAtLeast(0) }
-                        val devWarning = devLimitSec != null && devLimitSec > 0 && !devBlocked &&
-                            devRemaining != null && devRemaining <= config.warningThresholdMinutes * 60
-                        val devAccent = when {
-                            devBlocked -> MaterialTheme.colorScheme.error
-                            devWarning -> ext.warning
+                        val devProgress = UsageProgressPolicy.compute(
+                            usedSeconds = devUsed,
+                            limitSeconds = devLimitSec,
+                            warningThresholdSeconds = config.warningThresholdMinutes * 60
+                        )
+                        val devBlocked = devProgress.status == UsageProgressStatus.BLOCKED
+                        val devWarning = devProgress.status == UsageProgressStatus.WARNING
+                        val devRemaining = devProgress.remainingSeconds
+                        val devAccent = when (devProgress.status) {
+                            UsageProgressStatus.BLOCKED -> MaterialTheme.colorScheme.error
+                            UsageProgressStatus.WARNING -> ext.warning
                             else -> MaterialTheme.colorScheme.primary
-                        }
-                        val devProgress = when {
-                            devLimitSec == null -> if (devUsed > 0) 0.15f else 0f
-                            devLimitSec <= 0 -> 1f
-                            else -> (devUsed.toFloat() / devLimitSec.toFloat()).coerceIn(0f, 1f)
                         }
                         val sourceText = when (resolved.source) {
                             DeviceLimitSource.GENERAL_DEVICE_DEFAULT ->
@@ -559,10 +560,7 @@ fun TodayScreen(
                                 stringResource(R.string.controls_device_row_source_unlimited)
                         }
                         val valueText = (when {
-                            devLimitSec == null -> stringResource(
-                                R.string.common_unlimited_paren,
-                                LimitEngine.formatDuration(devUsed)
-                            )
+                            devLimitSec == null -> "${LimitEngine.formatDuration(devUsed)} · ${UiStrings.deviceUnlimitedSummary(context, devUnlimitedState)}"
                             devLimitSec <= 0 -> "${LimitEngine.formatDuration(devUsed)} · ${stringResource(R.string.controls_blocked_badge)}"
                             else -> "${LimitEngine.formatDuration(devUsed)} / ${LimitEngine.formatDuration(devLimitSec)}"
                         }) + if (devLimitSec != null && devExcludedSec > 0) {
@@ -617,6 +615,11 @@ fun TodayScreen(
                                             MaterialTheme.colorScheme.onPrimaryContainer,
                                             MaterialTheme.colorScheme.primaryContainer
                                         )
+                                        devLimitSec == null && !devUnlimitedState.countsInGlobal -> StatusBadge(
+                                            stringResource(R.string.controls_cat_badge_exempt_global),
+                                            ext.onSuccessContainer,
+                                            ext.successContainer
+                                        )
                                     }
                                     Spacer(Modifier.width(4.dp))
                                     Icon(
@@ -625,7 +628,11 @@ fun TodayScreen(
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                HorizontalUsageBar(progress = devProgress, color = devAccent, height = 10.dp)
+                                HorizontalUsageBar(
+                                    progress = devProgress.fraction,
+                                    color = devAccent,
+                                    height = 10.dp
+                                )
                                 if (devLimitSec != null) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -633,16 +640,20 @@ fun TodayScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = if (devBlocked) stringResource(R.string.today_device_limit_reached)
-                                            else stringResource(
-                                                R.string.today_device_remaining,
-                                                LimitEngine.formatDuration(devRemaining ?: 0)
-                                            ),
+                                            text = if (devBlocked) {
+                                                stringResource(R.string.today_device_limit_reached)
+                                            } else {
+                                                stringResource(
+                                                    R.string.today_device_remaining,
+                                                    LimitEngine.formatDuration(devRemaining ?: 0)
+                                                )
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = if (devBlocked) MaterialTheme.colorScheme.error
                                             else MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.weight(1f)
                                         )
+                                        Spacer(Modifier.width(8.dp))
                                         TextButton(
                                             onClick = {
                                                 onRequestExtraTime(ExtraTimeTarget.Device(devId), devLabel)
@@ -689,16 +700,19 @@ fun TodayScreen(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     summary.byCategory.values.forEach { cat ->
-                        val accent = when {
-                            !cat.enabled -> MaterialTheme.colorScheme.outline
-                            cat.blocked -> MaterialTheme.colorScheme.error
-                            cat.warning -> ext.warning
+                        val catRule = config.categories.firstOrNull { it.id == cat.categoryId }
+                        val catUnlimitedState = catRule?.let { UnlimitedCountingPolicy.resolveCategory(config, it) }
+                        val catDisplayedSec = if (cat.limitSeconds != null) cat.countedSeconds else cat.usedSeconds
+                        val catProgress = UsageProgressPolicy.compute(
+                            usedSeconds = catDisplayedSec,
+                            limitSeconds = cat.limitSeconds,
+                            warningThresholdSeconds = config.warningThresholdMinutes * 60,
+                            enabled = cat.enabled
+                        )
+                        val catBarColor = when (catProgress.status) {
+                            UsageProgressStatus.BLOCKED -> MaterialTheme.colorScheme.error
+                            UsageProgressStatus.WARNING -> ext.warning
                             else -> parseHexColor(cat.colorHex, MaterialTheme.colorScheme.primary)
-                        }
-                        val progress = when {
-                            cat.limitSeconds == null -> if (cat.usedSeconds > 0) 0.15f else 0f
-                            cat.limitSeconds <= 0 -> 1f
-                            else -> cat.usedSeconds.toFloat() / cat.limitSeconds.toFloat()
                         }
                         SurfaceCard(
                             modifier = Modifier.clickable { onOpenDetail(StatsDestination.Category(cat.categoryId)) }
@@ -716,14 +730,18 @@ fun TodayScreen(
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.SemiBold
                                         )
+                                        val catExcludedSec = (cat.usedSeconds - cat.countedSeconds).coerceAtLeast(0)
                                         val detail = when {
                                             !cat.enabled -> stringResource(R.string.today_cat_paused)
+                                            cat.limitSeconds == null && catUnlimitedState != null ->
+                                                "${LimitEngine.formatDuration(cat.usedSeconds)} · ${UiStrings.categoryUnlimitedSummary(context, catUnlimitedState)}"
                                             cat.limitSeconds == null -> stringResource(
                                                 R.string.common_unlimited_paren,
                                                 LimitEngine.formatDuration(cat.usedSeconds)
                                             )
-                                            cat.limitSeconds <= 0 -> "${LimitEngine.formatDuration(cat.usedSeconds)} · ${stringResource(R.string.controls_blocked_badge)}"
-                                            else -> "${LimitEngine.formatDuration(cat.usedSeconds)} / ${LimitEngine.formatDuration(cat.limitSeconds)}"
+                                            cat.limitSeconds <= 0 -> "${LimitEngine.formatDuration(cat.countedSeconds)} · ${stringResource(R.string.controls_blocked_badge)}"
+                                            else -> "${LimitEngine.formatDuration(cat.countedSeconds)} / ${LimitEngine.formatDuration(cat.limitSeconds)}" +
+                                                if (catExcludedSec > 0) " · ${stringResource(R.string.exempt_time_excluded_short, LimitEngine.formatDuration(catExcludedSec))}" else ""
                                         }
                                         Text(
                                             detail,
@@ -765,7 +783,11 @@ fun TodayScreen(
                                 }
 
                                 if (cat.enabled) {
-                                    HorizontalUsageBar(progress = progress, color = accent, height = 5.dp)
+                                    HorizontalUsageBar(
+                                        progress = catProgress.fraction,
+                                        color = catBarColor,
+                                        height = 5.dp
+                                    )
                                 }
                                 if (cat.enabled && cat.limitSeconds != null) {
                                     Row(
@@ -774,16 +796,20 @@ fun TodayScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = if (cat.blocked) stringResource(R.string.today_cat_blocked_desc)
-                                            else stringResource(
-                                                R.string.today_remaining,
-                                                LimitEngine.formatDuration(cat.remainingSeconds ?: 0)
-                                            ),
+                                            text = if (cat.blocked) {
+                                                stringResource(R.string.today_cat_blocked_desc)
+                                            } else {
+                                                stringResource(
+                                                    R.string.today_remaining,
+                                                    LimitEngine.formatDuration(catProgress.remainingSeconds ?: 0)
+                                                )
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = if (cat.blocked) MaterialTheme.colorScheme.error
                                             else MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.weight(1f)
                                         )
+                                        Spacer(Modifier.width(8.dp))
                                         TextButton(
                                             onClick = {
                                                 onRequestExtraTime(ExtraTimeTarget.Category(cat.categoryId), cat.name)
@@ -838,7 +864,14 @@ fun TodayScreen(
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                HorizontalUsageBar(progress = 0.15f, color = uncategorizedColor, height = 5.dp)
+                                HorizontalUsageBar(
+                                    progress = UsageProgressPolicy.compute(
+                                        usedSeconds = summary.uncategorizedSeconds,
+                                        limitSeconds = null
+                                    ).fraction,
+                                    color = uncategorizedColor,
+                                    height = 5.dp
+                                )
                             }
                         }
                     }
@@ -855,7 +888,13 @@ fun TodayScreen(
                         val limitBadge = appTotal.limitSeconds?.let {
                             stringResource(R.string.today_app_limit_badge, LimitEngine.formatDuration(it))
                         }
-                        val supporting = listOfNotNull(catName, limitBadge)
+                        val appUnlimitedSummary = if (appTotal.limitSeconds == null) {
+                            UiStrings.appUnlimitedSummary(
+                                context,
+                                UnlimitedCountingPolicy.resolveApp(config, appTotal.packageName)
+                            )
+                        } else null
+                        val supporting = listOfNotNull(catName, limitBadge, appUnlimitedSummary)
                             .joinToString(" · ")
                             .ifEmpty { appTotal.packageName }
 
@@ -876,7 +915,7 @@ fun TodayScreen(
                                     supporting,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             },
@@ -910,6 +949,25 @@ fun TodayScreen(
                             },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                         )
+                        if (appTotal.limitSeconds != null) {
+                            val appProgress = UsageProgressPolicy.compute(
+                                usedSeconds = appTotal.usedSeconds,
+                                limitSeconds = appTotal.limitSeconds,
+                                warningThresholdSeconds = config.warningThresholdMinutes * 60
+                            )
+                            val appBarColor = when (appProgress.status) {
+                                UsageProgressStatus.BLOCKED -> MaterialTheme.colorScheme.error
+                                UsageProgressStatus.WARNING -> ext.warning
+                                else -> MaterialTheme.colorScheme.primary
+                            }
+                            Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) {
+                                HorizontalUsageBar(
+                                    progress = appProgress.fraction,
+                                    color = appBarColor,
+                                    height = 5.dp
+                                )
+                            }
+                        }
                         if (idx < topApps.lastIndex) {
                             HorizontalDivider(
                                 modifier = Modifier.padding(horizontal = 16.dp),
@@ -1007,7 +1065,8 @@ fun TodayScreen(
                             Text(
                                 UiStrings.formatDayLabel(context, d.dayKey, statsReport.todayKey),
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         },
                         trailingContent = {
@@ -1025,7 +1084,12 @@ fun TodayScreen(
                                 )
                             }
                         },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                        colors = ListItemDefaults.colors(
+                            containerColor = Color.Transparent,
+                            headlineColor = MaterialTheme.colorScheme.onSurface,
+                            supportingColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            trailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     )
                 }
                 HorizontalDivider(
@@ -1056,7 +1120,12 @@ fun TodayScreen(
                             tint = MaterialTheme.colorScheme.primary
                         )
                     },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    colors = ListItemDefaults.colors(
+                        containerColor = Color.Transparent,
+                        headlineColor = MaterialTheme.colorScheme.onSurface,
+                        supportingColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        trailingIconColor = MaterialTheme.colorScheme.primary
+                    )
                 )
             }
 
